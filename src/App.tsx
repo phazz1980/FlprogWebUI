@@ -1,24 +1,830 @@
-import React from 'react';
-import logo from './logo.svg';
+import React, { useRef, useEffect, useState } from 'react';
+import { Stage as KonvaStage, Layer as KonvaLayer, Rect, Text, Transformer, Group, Line, Circle } from 'react-konva';
+import { useEditorStore, Widget } from './store';
+import Konva from 'konva';
+import { generateArduinoCode } from './generator';
 import './App.css';
 
-function App() {
+// Обертки для исправления ошибок типизации children в React 18
+const Stage = (props: any) => <KonvaStage {...props}>{props.children}</KonvaStage>;
+const Layer = (props: any) => <KonvaLayer {...props}>{props.children}</KonvaLayer>;
+
+const GRID_SIZE = 10;
+const snapToGrid = (value: number) => Math.round(Math.round(value / GRID_SIZE) * GRID_SIZE);
+
+// Web Audio API: глобальный "beep" для сообщений из МК
+let audioCtx: AudioContext | null = null;
+let currentOsc: OscillatorNode | null = null;
+let currentGain: GainNode | null = null;
+let currentStopTimeout: number | null = null;
+let currentPatternTimeout: number | null = null;
+
+const ensureAudioCtx = () => {
+  if (!audioCtx) {
+    const Ctor =
+      (window as any).AudioContext ||
+      (window as any).webkitAudioContext;
+    if (!Ctor) return null;
+    audioCtx = new Ctor();
+  }
+  const ctx = audioCtx;
+  if (!ctx) return null;
+  if (ctx.state === 'suspended') {
+    ctx.resume();
+  }
+  return ctx;
+};
+
+const stopGlobalBeep = () => {
+  if (currentStopTimeout !== null) {
+    window.clearTimeout(currentStopTimeout);
+    currentStopTimeout = null;
+  }
+  if (currentPatternTimeout !== null) {
+    window.clearTimeout(currentPatternTimeout);
+    currentPatternTimeout = null;
+  }
+  if (currentOsc) {
+    try {
+      currentOsc.stop();
+    } catch {
+      // ignore
+    }
+    currentOsc.disconnect();
+    currentOsc = null;
+  }
+  if (currentGain) {
+    currentGain.disconnect();
+    currentGain = null;
+  }
+};
+
+const startGlobalBeep = (totalDurationMs = 400, freq = 880) => {
+  const ctx = ensureAudioCtx();
+  if (!ctx) return;
+  stopGlobalBeep();
+
+  const beepLengthMs = 400;
+  const pauseMs = 200;
+  const periodMs = beepLengthMs + pauseMs;
+  const repeats = Math.max(1, Math.floor(totalDurationMs / periodMs) || 1);
+  let count = 0;
+
+  const playSingleBeep = () => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    osc.type = 'square';
+    osc.frequency.value = freq;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+
+    const now = ctx.currentTime;
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(0.3, now + 0.01);
+    gain.gain.linearRampToValueAtTime(0, now + beepLengthMs / 1000);
+
+    osc.start(now);
+    osc.stop(now + (beepLengthMs + 50) / 1000);
+
+    currentOsc = osc;
+    currentGain = gain;
+  };
+
+  const loop = () => {
+    if (count >= repeats) return;
+    playSingleBeep();
+    count += 1;
+    currentStopTimeout = window.setTimeout(loop, periodMs);
+  };
+
+  loop();
+
+  currentPatternTimeout = window.setTimeout(() => {
+    stopGlobalBeep();
+  }, totalDurationMs + 200);
+};
+
+// Компонент для реального инпута в режиме Live
+const HtmlInput = ({ widget, onAction }: { widget: Widget, onAction: any, isConnected: boolean }) => {
+  const validateValue = (raw: string): { ok: boolean; error?: string } => {
+    const value = raw.trim();
+
+    switch (widget.varType) {
+      case 'bool':
+        if (value === '0' || value === '1') return { ok: true };
+        return { ok: false, error: 'Для типа bool используйте только 0 или 1.' };
+      case 'int':
+        if (/^-?\d+$/.test(value)) return { ok: true };
+        return { ok: false, error: 'Для типа int введите целое число, например 0, -1 или 42.' };
+      case 'float':
+        if (/^-?\d+(\.\d+)?$/.test(value)) return { ok: true };
+        return { ok: false, error: 'Для типа float введите число, например 0, -1 или 3.14 (через точку).' };
+      case 'String':
+      case 'none':
+      default:
+        return { ok: true };
+    }
+  };
+
+  const handleCommit = (inputEl: HTMLInputElement) => {
+    const value = inputEl.value;
+    const { ok, error } = validateValue(value);
+    if (!ok) {
+      if (error) alert(error);
+      inputEl.value = widget.text ?? '';
+      return;
+    }
+    onAction(widget.varName, value.trim());
+  };
+
   return (
-    <div className="App">
-      <header className="App-header">
-        <img src={logo} className="App-logo" alt="logo" />
-        <p>
-          Edit <code>src/App.tsx</code> and save to reload.
-        </p>
-        <a
-          className="App-link"
-          href="https://reactjs.org"
-          target="_blank"
-          rel="noopener noreferrer"
+    <input
+      type="text"
+      defaultValue={widget.text}
+      style={{
+        position: 'absolute',
+        left: `${widget.x}px`,
+        top: `${widget.y}px`,
+        width: `${widget.width}px`,
+        height: `${widget.height}px`,
+        boxSizing: 'border-box',
+        border: '1px solid #ddd',
+        borderRadius: '2px',
+        padding: '0 5px',
+        fontSize: '14px',
+        backgroundColor: widget.color,
+        zIndex: 10,
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          const target = e.target as HTMLInputElement;
+          handleCommit(target);
+          target.blur();
+        }
+      }}
+      onBlur={(e) => {
+        handleCommit(e.target as HTMLInputElement);
+      }}
+    />
+  );
+};
+
+const WidgetComponent = ({ shapeProps, isSelected, onSelect, onChange, mode, onAction, isConnected }: any) => {
+  const shapeRef = useRef<Konva.Group>(null);
+  const trRef = useRef<Konva.Transformer>(null);
+  const [isPressed, setIsPressed] = useState(false);
+
+  useEffect(() => {
+    if (isSelected && trRef.current && shapeRef.current && mode === 'edit') {
+      trRef.current.nodes([shapeRef.current]);
+      trRef.current.getLayer()?.batchDraw();
+    }
+  }, [isSelected, mode]);
+
+  const handlePress = (pressed: boolean) => {
+    if (mode !== 'live' || shapeProps.type !== 'button') return;
+    setIsPressed(pressed);
+    onAction(shapeProps.varName, pressed ? '1' : '0');
+  };
+
+  const handleToggleSwitch = () => {
+    if (mode !== 'live' || shapeProps.type !== 'switch') return;
+    const newValue = shapeProps.text === '1' ? '0' : '1';
+    onAction(shapeProps.varName, newValue);
+    onChange({ text: newValue });
+  };
+
+  return (
+    <React.Fragment>
+      <Group
+        draggable={mode === 'edit'}
+        x={shapeProps.x}
+        y={shapeProps.y}
+        ref={shapeRef}
+        onClick={() => {
+          if (mode === 'edit') {
+            onSelect();
+          } else {
+            handleToggleSwitch();
+          }
+        }}
+        onMouseDown={() => handlePress(true)}
+        onMouseUp={() => handlePress(false)}
+        onTouchStart={() => handlePress(true)}
+        onTouchEnd={() => handlePress(false)}
+        onTap={() => {
+          if (mode === 'edit') {
+            onSelect();
+          } else {
+            handleToggleSwitch();
+          }
+        }}
+        onDragEnd={(e: Konva.KonvaEventObject<DragEvent>) => {
+          if (mode !== 'edit') return;
+          onChange({
+            ...shapeProps,
+            x: snapToGrid(e.target.x()),
+            y: snapToGrid(e.target.y()),
+          });
+        }}
+        onTransformEnd={() => {
+          if (mode !== 'edit') return;
+          const node = shapeRef.current;
+          if (!node) return;
+          const scaleX = node.scaleX();
+          const scaleY = node.scaleY();
+          node.scaleX(1);
+          node.scaleY(1);
+          onChange({
+            ...shapeProps,
+            x: snapToGrid(node.x()),
+            y: snapToGrid(node.y()),
+            width: snapToGrid(Math.max(20, shapeProps.width * scaleX)),
+            height: snapToGrid(Math.max(10, shapeProps.height * scaleY)),
+          });
+        }}
+      >
+        {shapeProps.type === 'led' ? (
+          <Circle
+            radius={shapeProps.width / 2}
+            x={shapeProps.width / 2}
+            y={shapeProps.width / 2}
+            fill={shapeProps.text === '1' ? shapeProps.color : '#333'}
+            stroke="#111"
+            strokeWidth={2}
+            shadowBlur={shapeProps.text === '1' ? 15 : 0}
+            shadowColor={shapeProps.color}
+          />
+        ) : shapeProps.type === 'label' ? (
+          <Text
+            text={shapeProps.text}
+            width={shapeProps.width}
+            height={shapeProps.height}
+            align="left"
+            verticalAlign="middle"
+            fill="#333"
+            fontSize={16}
+          />
+        ) : (
+          <Rect
+            width={shapeProps.width}
+            height={shapeProps.height}
+            fill={shapeProps.type === 'switch' ? (shapeProps.text === '1' ? '#22c55e' : '#e5e7eb') : shapeProps.color}
+            opacity={isPressed ? 0.7 : 1}
+            scaleX={isPressed ? 0.98 : 1}
+            scaleY={isPressed ? 0.98 : 1}
+            offsetX={isPressed ? shapeProps.width * 0.01 : 0}
+            offsetY={isPressed ? shapeProps.height * 0.01 : 0}
+            stroke={shapeProps.type === 'input' ? '#ddd' : undefined}
+            strokeWidth={shapeProps.type === 'input' ? 1 : 0}
+            cornerRadius={shapeProps.type === 'button' ? 5 : shapeProps.type === 'input' ? 2 : shapeProps.type === 'switch' ? shapeProps.height / 2 : 10}
+            shadowBlur={(isSelected && mode === 'edit') ? 5 : 0}
+          />
+        )}
+        {shapeProps.type === 'switch' && (
+          <Circle
+            radius={shapeProps.height / 2 - 3}
+            x={shapeProps.text === '1' ? shapeProps.width - shapeProps.height / 2 : shapeProps.height / 2}
+            y={shapeProps.height / 2}
+            fill="#ffffff"
+            shadowBlur={4}
+            shadowColor="rgba(0,0,0,0.15)"
+          />
+        )}
+        {shapeProps.type === 'slider' && mode === 'live' && (
+          <Rect
+            width={shapeProps.width}
+            height={shapeProps.height}
+            fill="transparent"
+            onClick={(e: Konva.KonvaEventObject<MouseEvent>) => {
+              const pos = e.target.getStage()?.getPointerPosition();
+              if (pos) {
+                const raw = ((pos.x - shapeProps.x) / shapeProps.width) * 100;
+                const clamped = Math.max(0, Math.min(100, Math.round(raw)));
+                const valueStr = String(clamped);
+                onAction(shapeProps.varName, valueStr);
+                onChange({ text: valueStr });
+              }
+            }}
+          />
+        )}
+        {shapeProps.type === 'slider' && (
+          <Text
+            text={shapeProps.text ?? ''}
+            x={shapeProps.width + 8}
+            y={0}
+            width={50}
+            height={shapeProps.height}
+            align="left"
+            verticalAlign="middle"
+            fill="#111827"
+            fontSize={14}
+          />
+        )}
+        {(shapeProps.type === 'button' || (shapeProps.type === 'input' && mode === 'edit')) && (
+          <Text
+            text={shapeProps.text}
+            width={shapeProps.width}
+            height={shapeProps.height}
+            align="center"
+            verticalAlign="middle"
+            fill={shapeProps.type === 'button' ? 'white' : '#333'}
+            fontSize={14}
+          />
+        )}
+      </Group>
+      {isSelected && mode === 'edit' && (
+        <Transformer
+          ref={trRef}
+          boundBoxFunc={(oldBox: any, newBox: any) => {
+            if (newBox.width < 20 || newBox.height < 10) return oldBox;
+            return newBox;
+          }}
+        />
+      )}
+    </React.Fragment>
+  );
+};
+
+function App() {
+  const {
+    widgets,
+    selectedId,
+    canvasConfig,
+    espIp,
+    isConnected,
+    mode,
+    addWidget,
+    updateWidget,
+    updateCanvas,
+    removeWidget,
+    copyWidget,
+    pasteWidget,
+    selectWidget,
+    setWidgets,
+    setEspIp,
+    setConnected,
+    setMode,
+    bringToFront,
+    sendToBack,
+    tabs,
+    activeTabId,
+    addTab,
+    setActiveTab,
+    renameTab,
+    globalMessage,
+    globalBeepMs,
+    setGlobalMessage,
+    setGlobalBeepMs,
+  } = useEditorStore();
+  const [showCode, setShowCode] = useState(false);
+  const [copyToastVisible, setCopyToastVisible] = useState(false);
+  const [isScanning, setIsScanning] = useState(false);
+  const [showLeftPanel, setShowLeftPanel] = useState(false);
+  const [showRightPanel, setShowRightPanel] = useState(false);
+  const wsRef = useRef<WebSocket | null>(null);
+
+  const scanNetwork = async () => {
+    setIsScanning(true);
+    const baseIp = espIp.substring(0, espIp.lastIndexOf('.') + 1) || '192.168.1.';
+    const foundIps: string[] = [];
+    const batchSize = 20;
+    for (let i = 1; i <= 254; i += batchSize) {
+      const promises = [];
+      for (let j = i; j < i + batchSize && j <= 254; j++) {
+        const ip = `${baseIp}${j}`;
+        promises.push(
+          fetch(`http://${ip}/ping`, { signal: (AbortSignal as any).timeout(1000) })
+            .then(res => res.text())
+            .then(text => { if (text === 'ESP32-WEBUI') foundIps.push(ip); })
+            .catch(() => {})
+        );
+      }
+      await Promise.all(promises);
+      if (foundIps.length > 0) break;
+    }
+    if (foundIps.length > 0) {
+      setEspIp(foundIps[0]);
+      alert(`Found device at ${foundIps[0]}`);
+    } else {
+      alert("No devices found.");
+    }
+    setIsScanning(false);
+  };
+
+  const connectToEsp = (e?: React.MouseEvent) => {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+
+    if (wsRef.current) {
+      console.log('Closing existing connection...');
+      wsRef.current.close();
+      wsRef.current = null;
+      setConnected(false);
+      return;
+    }
+    
+    if (!espIp) {
+      alert("Please enter ESP32 IP address");
+      return;
+    }
+
+    try {
+      console.log(`Connecting to ws://${espIp}/ws ...`);
+      const ws = new WebSocket(`ws://${espIp}/ws`);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        console.log('WebSocket Connected');
+        setConnected(true);
+        setMode('live');
+        // Запрашиваем конфиг через небольшую паузу после открытия
+        setTimeout(() => {
+          if (wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send("GET_CONFIG");
+          }
+        }, 500);
+      };
+
+      ws.onclose = (event) => {
+        console.log('WebSocket Closed', event.code, event.reason);
+        wsRef.current = null;
+        setConnected(false);
+        // Если закрылось с ошибкой 1006, попробуем переподключиться через 2 сек
+        if (event.code === 1006) {
+          console.log('Attempting to reconnect...');
+          setTimeout(() => connectToEsp(), 2000);
+        }
+      };
+
+      ws.onerror = (error) => {
+        console.error('WebSocket Error:', error);
+        wsRef.current = null;
+        setConnected(false);
+      };
+
+      ws.onmessage = (event) => {
+        const message = event.data;
+        if (message.startsWith('CONFIG:')) {
+          setWidgets(JSON.parse(message.substring(7)));
+        } else {
+          const parts = message.split(':');
+          if (parts.length === 2) {
+            const varName = parts[0];
+            const varVal = parts[1];
+
+            // Глобальное сообщение: SYSMSG:текст
+            if (varName === 'SYSMSG') {
+              const store = useEditorStore.getState();
+              store.setGlobalMessage(varVal);
+              startGlobalBeep(store.globalBeepMs || 400);
+              return;
+            }
+
+            // Находим виджет по varName и обновляем его
+            const widget = useEditorStore.getState().widgets.find(w => w.varName === varName);
+            if (widget) {
+              updateWidget(widget.id, { text: varVal });
+            }
+          }
+        }
+      };
+
+    } catch (e) { 
+      console.error("Connection setup error", e);
+      setConnected(false);
+    }
+  };
+
+  const sendToEsp = (varName: string, value: string) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(`${varName}:${value}`);
+  };
+
+  const handleGenerateCode = () => {
+    const code = generateArduinoCode(widgets, canvasConfig);
+    const blob = new Blob([code], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'ESP32_WebUI.ino';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (mode === 'live' || document.activeElement?.tagName === 'INPUT') return;
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) removeWidget(selectedId);
+      if ((e.ctrlKey || e.metaKey) && e.key === 'c' && selectedId) { e.preventDefault(); copyWidget(selectedId); }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'v') { e.preventDefault(); pasteWidget(); }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedId, removeWidget, copyWidget, pasteWidget, mode]);
+
+  const handleSetMode = (newMode: 'edit' | 'live') => {
+    if (newMode === 'live') {
+      selectWidget(null); // Снимаем выделение при переходе в Live
+    }
+    setMode(newMode);
+  };
+
+  return (
+    <div className="App app-root">
+      <div className={`sidebar sidebar-left ${showLeftPanel ? 'mobile-open' : 'mobile-closed'}`}>
+        <div style={{ display: 'flex', gap: '5px', marginBottom: '20px' }}>
+          <button onClick={() => handleSetMode('edit')} style={{ flex: 1, padding: '8px', cursor: 'pointer', backgroundColor: mode === 'edit' ? '#3b82f6' : '#eee', color: mode === 'edit' ? 'white' : 'black', border: 'none', borderRadius: '4px' }}>Edit</button>
+          <button onClick={() => handleSetMode('live')} style={{ flex: 1, padding: '8px', cursor: 'pointer', backgroundColor: mode === 'live' ? '#10b981' : '#eee', color: mode === 'live' ? 'white' : 'black', border: 'none', borderRadius: '4px' }}>Live</button>
+        </div>
+
+        {mode === 'edit' ? (
+          <>
+            <h3 style={{ marginTop: 0 }}>Widgets</h3>
+            <button
+              className="widget-button"
+              onClick={() => addWidget('button')}
+              style={{ width: '100%', marginBottom: '10px', padding: '10px', cursor: 'pointer', backgroundColor: '#3b82f6', color: 'white', border: 'none', borderRadius: '4px' }}
+            >
+              <span className="widget-icon">🔘</span>
+              <span>Add Button</span>
+            </button>
+            <button
+              className="widget-button"
+              onClick={() => addWidget('switch')}
+              style={{ width: '100%', marginBottom: '10px', padding: '10px', cursor: 'pointer', backgroundColor: '#0ea5e9', color: 'white', border: 'none', borderRadius: '4px' }}
+            >
+              <span className="widget-icon">⏽</span>
+              <span>Add Switch</span>
+            </button>
+            <button
+              className="widget-button"
+              onClick={() => addWidget('slider')}
+              style={{ width: '100%', marginBottom: '10px', padding: '10px', cursor: 'pointer', backgroundColor: '#10b981', color: 'white', border: 'none', borderRadius: '4px' }}
+            >
+              <span className="widget-icon">🎚</span>
+              <span>Add Slider</span>
+            </button>
+            <button
+              className="widget-button"
+              onClick={() => addWidget('input')}
+              style={{ width: '100%', marginBottom: '10px', padding: '10px', cursor: 'pointer', backgroundColor: '#6366f1', color: 'white', border: 'none', borderRadius: '4px' }}
+            >
+              <span className="widget-icon">⌨</span>
+              <span>Add Input</span>
+            </button>
+            <button
+              className="widget-button"
+              onClick={() => addWidget('led')}
+              style={{ width: '100%', marginBottom: '10px', padding: '10px', cursor: 'pointer', backgroundColor: '#f43f5e', color: 'white', border: 'none', borderRadius: '4px' }}
+            >
+              <span className="widget-icon">💡</span>
+              <span>Add LED</span>
+            </button>
+            <button
+              className="widget-button"
+              onClick={() => addWidget('label')}
+              style={{ width: '100%', marginBottom: '10px', padding: '10px', cursor: 'pointer', backgroundColor: '#8b5cf6', color: 'white', border: 'none', borderRadius: '4px' }}
+            >
+              <span className="widget-icon">🔤</span>
+              <span>Add Label</span>
+            </button>
+            <button
+              className="widget-button"
+              onClick={() => addWidget('rect')}
+              style={{ width: '100%', padding: '10px', cursor: 'pointer', backgroundColor: '#64748b', color: 'white', border: 'none', borderRadius: '4px' }}
+            >
+              <span className="widget-icon">▭</span>
+              <span>Add Rectangle</span>
+            </button>
+            <h3 style={{ marginTop: '30px' }}>Canvas</h3>
+            <input type="number" value={canvasConfig.width} onChange={(e) => updateCanvas({ width: Number(e.target.value) })} style={{ width: '100%', marginBottom: '5px' }} />
+            <input type="number" value={canvasConfig.height} onChange={(e) => updateCanvas({ height: Number(e.target.value) })} style={{ width: '100%', marginBottom: '5px' }} />
+            <input type="color" value={canvasConfig.color} onChange={(e) => updateCanvas({ color: e.target.value })} style={{ width: '100%' }} />
+            <button onClick={() => setShowCode(true)} style={{ width: '100%', marginTop: '20px', padding: '12px', cursor: 'pointer', backgroundColor: '#000', color: 'white', border: 'none', borderRadius: '4px', fontWeight: 'bold' }}>Generate Code</button>
+            <h3 style={{ marginTop: '20px' }}>Global</h3>
+            <label style={{ fontSize: '12px' }}>Beep duration (ms):</label>
+            <input
+              type="number"
+              min={0}
+              max={60000}
+              value={globalBeepMs}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (!Number.isNaN(v)) {
+                  setGlobalBeepMs(v);
+                }
+              }}
+              style={{ width: '100%', marginBottom: '10px' }}
+            />
+          </>
+        ) : (
+          <>
+            <h3 style={{ marginTop: 0 }}>Live Connect</h3>
+            <input type="text" placeholder="192.168.1.100" value={espIp} onChange={(e) => setEspIp(e.target.value)} style={{ width: '100%', padding: '5px', marginBottom: '10px' }} />
+            <button onClick={connectToEsp} style={{ width: '100%', padding: '10px', cursor: 'pointer', backgroundColor: isConnected ? '#ef4444' : '#3b82f6', color: 'white', border: 'none', borderRadius: '4px', fontWeight: 'bold' }}>{isConnected ? 'Disconnect' : 'Connect'}</button>
+            {!isConnected && <button onClick={scanNetwork} disabled={isScanning} style={{ width: '100%', marginTop: '10px', padding: '10px', cursor: 'pointer', backgroundColor: '#6366f1', color: 'white', border: 'none', borderRadius: '4px' }}>{isScanning ? 'Scanning...' : 'Scan Network'}</button>}
+          </>
+        )}
+      </div>
+
+      <div className="canvas-container">
+        <div className="tabs-bar">
+          <select
+            className="tabs-select"
+            value={activeTabId}
+            onChange={(e) => setActiveTab(e.target.value)}
+          >
+            {tabs.map((tab) => (
+              <option key={tab.id} value={tab.id}>
+                {tab.name}
+              </option>
+            ))}
+          </select>
+          {mode === 'edit' && (
+            <>
+              <button className="tab-add-button" onClick={addTab}>
+                +
+              </button>
+              <button
+                className="tab-rename-button"
+                onClick={() => {
+                  const current = tabs.find((t) => t.id === activeTabId);
+                  if (!current) return;
+                  const nextName = window.prompt('Tab name', current.name);
+                  if (nextName && nextName.trim()) {
+                    renameTab(current.id, nextName.trim());
+                  }
+                }}
+              >
+                ✎
+              </button>
+            </>
+          )}
+        </div>
+        <button
+          className="mobile-toggle mobile-toggle-left"
+          onClick={() => setShowLeftPanel(prev => !prev)}
         >
-          Learn React
-        </a>
-      </header>
+          ☰
+        </button>
+        {mode === 'edit' && (
+          <button
+            className="mobile-toggle mobile-toggle-right"
+            onClick={() => setShowRightPanel(prev => !prev)}
+          >
+            ⚙
+          </button>
+        )}
+        <div className="canvas-inner" style={{ backgroundColor: canvasConfig.color }}>
+          {mode === 'live' && widgets.filter((w: any) => w.type === 'input' && ((w as any).tabId || 'tab_1') === activeTabId).map((w: any) => (
+            <HtmlInput key={`html-${w.id}`} widget={w} onAction={sendToEsp} isConnected={isConnected} />
+          ))}
+          <Stage width={canvasConfig.width} height={canvasConfig.height} onMouseDown={(e: any) => { if (e.target === e.target.getStage()) selectWidget(null); }}>
+            <Layer>
+              {/* Grid Lines - показываем только в режиме Edit */}
+              {mode === 'edit' && Array.from({ length: Math.floor(canvasConfig.width / GRID_SIZE) + 1 }).map((_, i) => (
+                <Line 
+                  key={`v-${i}`} 
+                  points={[i * GRID_SIZE, 0, i * GRID_SIZE, canvasConfig.height]} 
+                  stroke={i % 5 === 0 ? "#ddd" : "#f0f0f0"} 
+                  strokeWidth={1} 
+                />
+              ))}
+              {mode === 'edit' && Array.from({ length: Math.floor(canvasConfig.height / GRID_SIZE) + 1 }).map((_, i) => (
+                <Line 
+                  key={`h-${i}`} 
+                  points={[0, i * GRID_SIZE, canvasConfig.width, i * GRID_SIZE]} 
+                  stroke={i % 5 === 0 ? "#ddd" : "#f0f0f0"} 
+                  strokeWidth={1} 
+                />
+              ))}
+              {widgets.filter((w: any) => ((w as any).tabId || 'tab_1') === activeTabId).map((w: any) => (
+                <WidgetComponent
+                  key={w.id}
+                  shapeProps={w}
+                  isSelected={w.id === selectedId}
+                  mode={mode}
+                  onSelect={() => selectWidget(w.id)}
+                  onChange={(attrs: any) => updateWidget(w.id, attrs)}
+                  onAction={sendToEsp}
+                  isConnected={isConnected}
+                />
+              ))}
+            </Layer>
+          </Stage>
+        </div>
+        <div
+          className="global-status-bar"
+          style={{
+            width: canvasConfig.width,
+            maxWidth: '100%',
+          }}
+        >
+          <span className="global-status-text">
+            {globalMessage || ''}
+          </span>
+          {globalMessage && (
+            <button
+              className="global-status-clear"
+              onClick={() => {
+                stopGlobalBeep();
+                setGlobalMessage('');
+              }}
+            >
+              ✕
+            </button>
+          )}
+        </div>
+      </div>
+
+      {mode === 'edit' && (
+        <div className={`sidebar sidebar-right ${showRightPanel ? 'mobile-open' : 'mobile-closed'}`}>
+          <button
+            className="mobile-sidebar-close"
+            onClick={() => setShowRightPanel(false)}
+          >
+            ×
+          </button>
+          <h3>Properties</h3>
+          {selectedId ? (
+            <div>
+              {(() => {
+                const selectedWidget = widgets.find(w => w.id === selectedId);
+                if (!selectedWidget || selectedWidget.type === 'rect') return null;
+                const isBoolLocked = selectedWidget.type === 'button' || selectedWidget.type === 'switch' || selectedWidget.type === 'led';
+                return (
+                  <>
+                    <label style={{ fontSize: '12px' }}>Variable Name:</label>
+                    <input
+                      type="text"
+                      value={selectedWidget.varName || ''}
+                      onChange={(e) => updateWidget(selectedId, { varName: e.target.value.replace(/[^a-zA-Z0-9_]/g, '') })}
+                      style={{ width: '100%', marginBottom: '10px' }}
+                    />
+                    {!isBoolLocked && (
+                      <>
+                        <label style={{ fontSize: '12px' }}>Type:</label>
+                        <select
+                          value={selectedWidget.varType || 'int'}
+                          onChange={(e) => updateWidget(selectedId, { varType: e.target.value as any })}
+                          style={{ width: '100%', marginBottom: '10px' }}
+                        >
+                          <option value="int">int</option>
+                          <option value="float">float</option>
+                          <option value="bool">bool</option>
+                          <option value="String">String</option>
+                        </select>
+                      </>
+                    )}
+                  </>
+                );
+              })()}
+              <label style={{ fontSize: '12px' }}>Color:</label>
+              <input type="color" value={widgets.find(w => w.id === selectedId)?.color || '#000000'} onChange={(e) => updateWidget(selectedId, { color: e.target.value })} style={{ width: '100%', marginBottom: '10px' }} />
+              
+              <div style={{ display: 'flex', gap: '5px', marginBottom: '10px' }}>
+                <button onClick={() => bringToFront(selectedId)} style={{ flex: 1, padding: '5px', fontSize: '12px', cursor: 'pointer' }}>To Front</button>
+                <button onClick={() => sendToBack(selectedId)} style={{ flex: 1, padding: '5px', fontSize: '12px', cursor: 'pointer' }}>To Back</button>
+              </div>
+
+              <button onClick={() => removeWidget(selectedId)} style={{ width: '100%', padding: '10px', backgroundColor: '#ef4444', color: 'white', border: 'none', borderRadius: '4px' }}>Delete</button>
+            </div>
+          ) : <p>Select a widget</p>}
+        </div>
+      )}
+
+      {showCode && (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.8)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000 }}>
+          <div style={{ backgroundColor: 'white', width: '80%', height: '80%', borderRadius: '8px', display: 'flex', flexDirection: 'column', padding: '20px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '10px' }}>
+              <h3>Code Preview</h3>
+              <button onClick={() => setShowCode(false)}>Close</button>
+            </div>
+            <textarea readOnly value={generateArduinoCode(widgets, canvasConfig)} style={{ flex: 1, fontFamily: 'monospace' }} />
+            <div style={{ marginTop: '10px', display: 'flex', gap: '10px' }}>
+              <button onClick={handleGenerateCode} style={{ padding: '10px', backgroundColor: '#3b82f6', color: 'white', border: 'none', borderRadius: '4px' }}>Download .ino</button>
+              <button
+                onClick={() => {
+                  navigator.clipboard.writeText(generateArduinoCode(widgets, canvasConfig));
+                  setCopyToastVisible(true);
+                  window.setTimeout(() => setCopyToastVisible(false), 2000);
+                }}
+                style={{ padding: '10px', backgroundColor: '#10b981', color: 'white', border: 'none', borderRadius: '4px' }}
+              >
+                Copy
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {copyToastVisible && (
+        <div className="toast toast-success">
+          Code copied to clipboard
+        </div>
+      )}
     </div>
   );
 }
