@@ -1,17 +1,58 @@
 import { Widget } from './store';
 
 export const generateArduinoCode = (widgets: Widget[], canvasConfig: any) => {
-  // Округляем все числовые значения перед сериализацией в JSON
-  const sanitizedWidgets = widgets.filter(w => w.varType !== 'none').map(w => ({
-    ...w,
-    x: Math.round(w.x),
-    y: Math.round(w.y),
-    width: Math.round(w.width),
-    height: Math.round(w.height)
-  }));
-  const configJson = JSON.stringify(sanitizedWidgets);
+  // Табы выделяем в отдельный массив, а у виджетов храним индекс таба и код типа
+  // Формат config_json: [tabs[], widgets[]]
+  // tabs: [tabId1, tabId2, ...]
+  // widgets: [id, typeCode, x, y, width, height, color, text, tabIndex(, varNameIfDifferent)?]
+  // typeCode:
+  //   0 = button, 1 = slider, 2 = input, 3 = led, 4 = label, 5 = rect, 6 = switch
+  const usedWidgets = widgets.filter(w => w.varType !== 'none');
+  const tabIds = Array.from(
+    new Set(
+      usedWidgets.map(w => (w.tabId ?? 'tab_1'))
+    )
+  );
 
-  const widgetsWithVars = widgets.filter(w => w.varType !== 'none');
+  const compactWidgets = usedWidgets.map(w => {
+    const tabId = w.tabId ?? 'tab_1';
+    const tabIndex = Math.max(0, tabIds.indexOf(tabId));
+    const typeCode =
+      w.type === 'button'
+        ? 0
+        : w.type === 'slider'
+        ? 1
+        : w.type === 'input'
+        ? 2
+        : w.type === 'led'
+        ? 3
+        : w.type === 'label'
+        ? 4
+        : w.type === 'rect'
+        ? 5
+        : w.type === 'switch'
+        ? 6
+        : 0;
+    const base: any[] = [
+      w.id,
+      typeCode,
+      Math.round(w.x),
+      Math.round(w.y),
+      Math.round(w.width),
+      Math.round(w.height),
+      w.color,
+      w.text ?? '',
+      tabIndex,
+    ];
+    if (w.varName && w.varName !== w.id) {
+      base.push(w.varName);
+    }
+    return base;
+  });
+
+  const configJson = JSON.stringify([tabIds, compactWidgets]);
+
+  const widgetsWithVars = usedWidgets;
 
   const globalVars = widgetsWithVars.map(w => {
     const isDuplex = w.type === 'input' || w.type === 'slider' || w.type === 'switch';
@@ -102,10 +143,13 @@ String SYSMSG_text; //in`;
     });
   const systemMessageExample = `
   static bool last_SYSMSG_send = false;
-  if (SYSMSG_send && SYSMSG_text.length() > 0 && SYSMSG_send != last_SYSMSG_send) {
-    last_SYSMSG_send = SYSMSG_send;
-    ws.textAll("SYSMSG:" + SYSMSG_text);
-  }`;
+  if (SYSMSG_send){
+    if( !last_SYSMSG_send) {
+      last_SYSMSG_send = true;
+      ws.textAll("SYSMSG:" + SYSMSG_text);
+    }
+  }
+  else last_SYSMSG_send=false;`;
 
   const allExamples = [...ledExamples, ...labelExamples, ...duplexExamples, systemMessageExample].join('\n\n');
 
@@ -120,15 +164,11 @@ ${allExamples}
    Universal ESP32 Web UI (WebSocket Mode)
    This code makes ESP32 a "Self-Describing" device.
    It sends its UI configuration to any connected client.
+   NOTE: WiFi connection must be configured separately.
 */
-
-#include <WiFi.h>
+ 
 #include <ESPAsyncWebServer.h>
 #include <AsyncTCP.h>
-
-// WiFi Credentials
-const char* ssid = "Your_SSID";
-const char* password = "Your_Password";
 
 AsyncWebServer server(80);
 AsyncWebSocket ws("/ws");
@@ -160,12 +200,6 @@ void updateSwitch(String switchId, bool state) {
 // Function to update Slider value on the UI
 void updateSlider(String sliderId, int value) {
   ws.textAll(sliderId + ":" + String(value));
-}
-
-// Function to show message in status bar (with beep on client)
-void showStatusMessage(String text) {
-  SYSMSG_text = text;
-  SYSMSG_send = true;
 }
 
 void handleWebSocketMessage(void *arg, uint8_t *data, size_t len) {  AwsFrameInfo *info = (AwsFrameInfo*)arg;  if (info->final && info->index == 0 && info->len == len && info->opcode == WS_TEXT) {    data[len] = 0;
@@ -211,13 +245,6 @@ void onEvent(AsyncWebSocket *server, AsyncWebSocketClient *client, AwsEventType 
 void setup() {
   Serial.begin(115200);
   
-  WiFi.begin(ssid, password);
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(1000);
-    Serial.println("Connecting to WiFi...");
-  }
-  Serial.println("Connected! IP: " + WiFi.localIP().toString());
-
   ws.onEvent(onEvent);
   server.addHandler(&ws);
 

@@ -469,7 +469,270 @@ function App() {
       ws.onmessage = (event) => {
         const message = event.data;
         if (message.startsWith('CONFIG:')) {
-          setWidgets(JSON.parse(message.substring(7)));
+          const raw = JSON.parse(message.substring(7));
+          let widgetsRaw: any = raw;
+          let tabsFromConfig: string[] | null = null;
+          let colorsFromConfig: string[] | null = null;
+
+          // Новый формат: [tabs[], colors[], widgets[]]
+          if (
+            Array.isArray(raw) &&
+            raw.length === 3 &&
+            Array.isArray(raw[0]) &&
+            Array.isArray(raw[1]) &&
+            Array.isArray(raw[2])
+          ) {
+            tabsFromConfig = raw[0] as string[];
+            colorsFromConfig = raw[1] as string[];
+            widgetsRaw = raw[2];
+          } else if (
+            Array.isArray(raw) &&
+            raw.length === 2 &&
+            Array.isArray(raw[0]) &&
+            Array.isArray(raw[1])
+          ) {
+            // Старый формат: [tabs[], widgets[]]
+            tabsFromConfig = raw[0] as string[];
+            widgetsRaw = raw[1];
+          }
+
+          const mapped = Array.isArray(widgetsRaw)
+            ? widgetsRaw.map((w: any) => {
+                // Компактный формат: массив
+                if (Array.isArray(w)) {
+                  // Новый вариант с индексом таба:
+                  // [id, typeCode|type, x, y, width, height, colorIndex|color, text, tabIndex(, varName)?]
+                  if (tabsFromConfig) {
+                    const [
+                      id,
+                      typeCodeOrType,
+                      x,
+                      y,
+                      width,
+                      height,
+                      colorOrIndex,
+                      text,
+                      tabIndex,
+                      varNameMaybe,
+                    ] = w;
+
+                    // Восстанавливаем строковый тип по коду/строке
+                    let widgetType: any;
+                    if (typeof typeCodeOrType === 'number') {
+                      switch (typeCodeOrType) {
+                        case 0:
+                          widgetType = 'button';
+                          break;
+                        case 1:
+                          widgetType = 'slider';
+                          break;
+                        case 2:
+                          widgetType = 'input';
+                          break;
+                        case 3:
+                          widgetType = 'led';
+                          break;
+                        case 4:
+                          widgetType = 'label';
+                          break;
+                        case 5:
+                          widgetType = 'rect';
+                          break;
+                        case 6:
+                          widgetType = 'switch';
+                          break;
+                        default:
+                          widgetType = 'button';
+                          break;
+                      }
+                    } else {
+                      widgetType = typeCodeOrType;
+                    }
+
+                    const tabId =
+                      typeof tabIndex === 'number' &&
+                      tabIndex >= 0 &&
+                      tabIndex < tabsFromConfig.length
+                        ? tabsFromConfig[tabIndex]
+                        : 'tab_1';
+
+                    // Восстанавливаем цвет: по палитре или напрямую
+                    let color: string;
+                    if (
+                      colorsFromConfig &&
+                      typeof colorOrIndex === 'number' &&
+                      colorOrIndex >= 0 &&
+                      colorOrIndex < colorsFromConfig.length
+                    ) {
+                      color = colorsFromConfig[colorOrIndex];
+                    } else if (typeof colorOrIndex === 'string') {
+                      color = colorOrIndex;
+                    } else {
+                      color = '#ffffff';
+                    }
+
+                    let widget: any = {
+                      id,
+                      type: widgetType,
+                      x,
+                      y,
+                      width,
+                      height,
+                      color,
+                      text,
+                      tabId,
+                    };
+
+                    const varName =
+                      typeof varNameMaybe === 'string' && varNameMaybe.length > 0
+                        ? varNameMaybe
+                        : id;
+
+                    // Восстанавливаем varType по типу виджета
+                    let varType: any;
+                    switch (widget.type) {
+                      case 'button':
+                      case 'led':
+                      case 'switch':
+                        varType = 'bool';
+                        break;
+                      case 'slider':
+                        varType = 'int';
+                        break;
+                      case 'rect':
+                        varType = 'none';
+                        break;
+                      case 'input':
+                      case 'label':
+                      default:
+                        varType = 'String';
+                        break;
+                    }
+                    widget.varName = varName;
+                    widget.varType = varType;
+                    return widget;
+                  }
+
+                  // Старый компактный формат: [id, type, x, y, width, height, color, text, tabId(, varName)?]
+                  const [
+                    id,
+                    typeCodeOrType,
+                    x,
+                    y,
+                    width,
+                    height,
+                    color,
+                    text,
+                    tabId,
+                    varNameMaybe,
+                  ] = w;
+
+                  // Восстанавливаем строковый тип по коду/строке
+                  let widgetType: any;
+                  if (typeof typeCodeOrType === 'number') {
+                    switch (typeCodeOrType) {
+                      case 0:
+                        widgetType = 'button';
+                        break;
+                      case 1:
+                        widgetType = 'slider';
+                        break;
+                      case 2:
+                        widgetType = 'input';
+                        break;
+                      case 3:
+                        widgetType = 'led';
+                        break;
+                      case 4:
+                        widgetType = 'label';
+                        break;
+                      case 5:
+                        widgetType = 'rect';
+                        break;
+                      case 6:
+                        widgetType = 'switch';
+                        break;
+                      default:
+                        widgetType = 'button';
+                        break;
+                    }
+                  } else {
+                    widgetType = typeCodeOrType;
+                  }
+
+                  let widget: any = {
+                    id,
+                    type: widgetType,
+                    x,
+                    y,
+                    width,
+                    height,
+                    color,
+                    text,
+                    tabId: tabId ?? 'tab_1',
+                  };
+                  const varName =
+                    typeof varNameMaybe === 'string' && varNameMaybe.length > 0
+                      ? varNameMaybe
+                      : id;
+                  // Восстанавливаем varType по типу виджета
+                  let varType: any;
+                  switch (widget.type) {
+                    case 'button':
+                    case 'led':
+                    case 'switch':
+                      varType = 'bool';
+                      break;
+                    case 'slider':
+                      varType = 'int';
+                      break;
+                    case 'rect':
+                      varType = 'none';
+                      break;
+                    case 'input':
+                    case 'label':
+                    default:
+                      varType = 'String';
+                      break;
+                  }
+                  widget.varName = varName;
+                  widget.varType = varType;
+                  return widget;
+                }
+
+                // Обратная совместимость: старый объектный формат
+                let base = w;
+                if (Array.isArray(w.g) && w.g.length >= 4) {
+                  const [x, y, width, height] = w.g;
+                  const { g, ...rest } = w;
+                  base = { ...rest, x, y, width, height };
+                }
+                if (!base.varType) {
+                  let varType: any;
+                  switch (base.type) {
+                    case 'button':
+                    case 'led':
+                    case 'switch':
+                      varType = 'bool';
+                      break;
+                    case 'slider':
+                      varType = 'int';
+                      break;
+                    case 'rect':
+                      varType = 'none';
+                      break;
+                    case 'input':
+                    case 'label':
+                    default:
+                      varType = 'String';
+                      break;
+                  }
+                  base = { ...base, varType };
+                }
+                return base;
+              })
+            : widgetsRaw;
+          setWidgets(mapped);
         } else {
           const parts = message.split(':');
           if (parts.length === 2) {
