@@ -35,6 +35,24 @@ const ensureAudioCtx = () => {
   return ctx;
 };
 
+/** Вызвать при действии пользователя (клик Connect/Live/Бип). Прогревает контекст тихим импульсом, чтобы МК мог потом включать звук. */
+const unlockAudioForBeep = () => {
+  const ctx = ensureAudioCtx();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') ctx.resume();
+  try {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    gain.gain.setValueAtTime(0, ctx.currentTime);
+    osc.start(ctx.currentTime);
+    osc.stop(ctx.currentTime + 0.001);
+  } catch {
+    // игнор при ошибке прогрева
+  }
+};
+
 const stopGlobalBeep = () => {
   if (currentStopTimeout !== null) {
     window.clearTimeout(currentStopTimeout);
@@ -62,51 +80,52 @@ const stopGlobalBeep = () => {
 const startGlobalBeep = (totalDurationMs = 400, freq = 880) => {
   const ctx = ensureAudioCtx();
   if (!ctx) return;
-  stopGlobalBeep();
-
-  const beepLengthMs = 400;
-  const pauseMs = 200;
-  const periodMs = beepLengthMs + pauseMs;
-  const repeats = Math.max(1, Math.floor(totalDurationMs / periodMs) || 1);
-  let count = 0;
-
-  const playSingleBeep = () => {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = 'square';
-    osc.frequency.value = freq;
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
-    const now = ctx.currentTime;
-    gain.gain.setValueAtTime(0, now);
-    gain.gain.linearRampToValueAtTime(0.3, now + 0.01);
-    gain.gain.linearRampToValueAtTime(0, now + beepLengthMs / 1000);
-
-    osc.start(now);
-    osc.stop(now + (beepLengthMs + 50) / 1000);
-
-    currentOsc = osc;
-    currentGain = gain;
-  };
-
-  const loop = () => {
-    if (count >= repeats) return;
-    playSingleBeep();
-    count += 1;
-    currentStopTimeout = window.setTimeout(loop, periodMs);
-  };
-
-  loop();
-
-  currentPatternTimeout = window.setTimeout(() => {
+  const doPlay = () => {
     stopGlobalBeep();
-  }, totalDurationMs + 200);
+    const beepLengthMs = 400;
+    const pauseMs = 200;
+    const periodMs = beepLengthMs + pauseMs;
+    const repeats = Math.max(1, Math.floor(totalDurationMs / periodMs) || 1);
+    let count = 0;
+
+    const playSingleBeep = () => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.value = freq;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      const now = ctx.currentTime;
+      gain.gain.setValueAtTime(0, now);
+      gain.gain.linearRampToValueAtTime(0.3, now + 0.01);
+      gain.gain.linearRampToValueAtTime(0, now + beepLengthMs / 1000);
+      osc.start(now);
+      osc.stop(now + (beepLengthMs + 50) / 1000);
+      currentOsc = osc;
+      currentGain = gain;
+    };
+
+    const loop = () => {
+      if (count >= repeats) return;
+      playSingleBeep();
+      count += 1;
+      currentStopTimeout = window.setTimeout(loop, periodMs);
+    };
+    loop();
+    currentPatternTimeout = window.setTimeout(() => {
+      stopGlobalBeep();
+    }, totalDurationMs + 200);
+  };
+
+  if (ctx.state === 'running') {
+    doPlay();
+  } else if (ctx.state === 'suspended') {
+    ctx.resume().then(() => { if (ctx.state === 'running') doPlay(); }).catch(() => {});
+  }
 };
 
 // Компонент для реального инпута в режиме Live
-const HtmlInput = ({ widget, onAction }: { widget: Widget, onAction: any, isConnected: boolean }) => {
+const HtmlInput = ({ widget, onAction, onTextChange }: { widget: Widget, onAction: any, isConnected: boolean, onTextChange: (id: string, text: string) => void }) => {
   const validateValue = (raw: string): { ok: boolean; error?: string } => {
     const value = raw.trim();
 
@@ -132,16 +151,17 @@ const HtmlInput = ({ widget, onAction }: { widget: Widget, onAction: any, isConn
     const { ok, error } = validateValue(value);
     if (!ok) {
       if (error) alert(error);
-      inputEl.value = widget.text ?? '';
+      onTextChange(widget.id, widget.text ?? '');
       return;
     }
-    onAction(widget.varName, value.trim());
+    onAction(widget.varName, value.trim(), 'input');
   };
 
   return (
     <input
       type="text"
-      defaultValue={widget.text}
+      value={widget.text ?? ''}
+      onChange={(e) => onTextChange(widget.id, e.target.value)}
       style={{
         position: 'absolute',
         left: `${widget.x}px`,
@@ -191,7 +211,7 @@ const WidgetComponent = ({ shapeProps, isSelected, onSelect, onChange, mode, onA
   const handleToggleSwitch = () => {
     if (mode !== 'live' || shapeProps.type !== 'switch') return;
     const newValue = shapeProps.text === '1' ? '0' : '1';
-    onAction(shapeProps.varName, newValue);
+    onAction(shapeProps.varName, newValue, 'switch');
     onChange({ text: newValue });
   };
 
@@ -245,6 +265,20 @@ const WidgetComponent = ({ shapeProps, isSelected, onSelect, onChange, mode, onA
           });
         }}
       >
+        {shapeProps.type !== 'rect' && (shapeProps.caption ?? '') !== '' && (
+          <Text
+            text={shapeProps.caption}
+            x={0}
+            y={-18}
+            width={shapeProps.width}
+            height={18}
+            align="center"
+            verticalAlign="middle"
+            fill="#374151"
+            fontSize={12}
+            listening={false}
+          />
+        )}
         {shapeProps.type === 'led' ? (
           <Circle
             radius={shapeProps.width / 2}
@@ -303,7 +337,7 @@ const WidgetComponent = ({ shapeProps, isSelected, onSelect, onChange, mode, onA
                 const raw = ((pos.x - shapeProps.x) / shapeProps.width) * 100;
                 const clamped = Math.max(0, Math.min(100, Math.round(raw)));
                 const valueStr = String(clamped);
-                onAction(shapeProps.varName, valueStr);
+                onAction(shapeProps.varName, valueStr, 'slider');
                 onChange({ text: valueStr });
               }
             }}
@@ -374,16 +408,31 @@ function App() {
     setActiveTab,
     renameTab,
     globalMessage,
+    globalSoundEnabled,
     globalBeepMs,
     setGlobalMessage,
     setGlobalBeepMs,
+    setGlobalSoundEnabled,
   } = useEditorStore();
   const [showCode, setShowCode] = useState(false);
   const [copyToastVisible, setCopyToastVisible] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
   const [showLeftPanel, setShowLeftPanel] = useState(false);
   const [showRightPanel, setShowRightPanel] = useState(false);
-  const wsRef = useRef<WebSocket | null>(null);
+
+  // Разблокировка звука по первому клику/касанию (требование браузера)
+  useEffect(() => {
+    const unlock = () => {
+      const ctx = ensureAudioCtx();
+      if (ctx?.state === 'suspended') ctx.resume();
+    };
+    document.body.addEventListener('click', unlock, { once: true });
+    document.body.addEventListener('touchstart', unlock, { once: true });
+    return () => {
+      document.body.removeEventListener('click', unlock);
+      document.body.removeEventListener('touchstart', unlock);
+    };
+  }, []);
 
   const scanNetwork = async () => {
     setIsScanning(true);
@@ -413,357 +462,333 @@ function App() {
     setIsScanning(false);
   };
 
-  const connectToEsp = (e?: React.MouseEvent) => {
+  const connectToEsp = async (e?: React.MouseEvent) => {
     if (e) {
       e.preventDefault();
       e.stopPropagation();
     }
+    unlockAudioForBeep();
 
-    if (wsRef.current) {
-      console.log('Closing existing connection...');
-      wsRef.current.close();
-      wsRef.current = null;
+    if (isConnected) {
       setConnected(false);
       return;
     }
-    
+
     if (!espIp) {
       alert("Please enter ESP32 IP address");
       return;
     }
 
     try {
-      console.log(`Connecting to ws://${espIp}/ws ...`);
-      const ws = new WebSocket(`ws://${espIp}/ws`);
-      wsRef.current = ws;
+      const pingRes = await fetch(`http://${espIp}/ping`, {
+        signal: (AbortSignal as any).timeout(2000),
+      });
+      const pingText = (await pingRes.text()).trim();
+      if (!pingText.endsWith('ESP32-WEBUI')) {
+        alert("Устройство ответило, но не ESP32-WEBUI. Ответ: " + (pingText.slice(0, 50) || pingRes.status));
+        return;
+      }
 
-      ws.onopen = () => {
-        console.log('WebSocket Connected');
-        setConnected(true);
-        setMode('live');
-        // Запрашиваем конфиг через небольшую паузу после открытия
-        setTimeout(() => {
-          if (wsRef.current?.readyState === WebSocket.OPEN) {
-            wsRef.current.send("GET_CONFIG");
-          }
-        }, 500);
-      };
+      const cfgRes = await fetch(`http://${espIp}/config`, {
+        signal: (AbortSignal as any).timeout(5000),
+      });
+      const raw = await cfgRes.json();
 
-      ws.onclose = (event) => {
-        console.log('WebSocket Closed', event.code, event.reason);
-        wsRef.current = null;
-        setConnected(false);
-        // Если закрылось с ошибкой 1006, попробуем переподключиться через 2 сек
-        if (event.code === 1006) {
-          console.log('Attempting to reconnect...');
-          setTimeout(() => connectToEsp(), 2000);
-        }
-      };
+      let widgetsRaw: any = raw;
+      let tabsFromConfig: string[] | null = null;
+      let colorsFromConfig: string[] | null = null;
 
-      ws.onerror = (error) => {
-        console.error('WebSocket Error:', error);
-        wsRef.current = null;
-        setConnected(false);
-      };
+      if (
+        Array.isArray(raw) &&
+        raw.length === 3 &&
+        Array.isArray(raw[0]) &&
+        Array.isArray(raw[1]) &&
+        Array.isArray(raw[2])
+      ) {
+        tabsFromConfig = raw[0] as string[];
+        colorsFromConfig = raw[1] as string[];
+        widgetsRaw = raw[2];
+      } else if (
+        Array.isArray(raw) &&
+        raw.length === 2 &&
+        Array.isArray(raw[0]) &&
+        Array.isArray(raw[1])
+      ) {
+        tabsFromConfig = raw[0] as string[];
+        widgetsRaw = raw[1];
+      }
 
-      ws.onmessage = (event) => {
-        const message = event.data;
-        if (message.startsWith('CONFIG:')) {
-          const raw = JSON.parse(message.substring(7));
-          let widgetsRaw: any = raw;
-          let tabsFromConfig: string[] | null = null;
-          let colorsFromConfig: string[] | null = null;
+      const mapped = Array.isArray(widgetsRaw)
+        ? widgetsRaw.map((w: any) => {
+            if (Array.isArray(w)) {
+              if (tabsFromConfig) {
+                const [
+                  id,
+                  typeCodeOrType,
+                  x,
+                  y,
+                  width,
+                  height,
+                  colorOrIndex,
+                  text,
+                  tabIndex,
+                  varNameMaybe,
+                ] = w;
 
-          // Новый формат: [tabs[], colors[], widgets[]]
-          if (
-            Array.isArray(raw) &&
-            raw.length === 3 &&
-            Array.isArray(raw[0]) &&
-            Array.isArray(raw[1]) &&
-            Array.isArray(raw[2])
-          ) {
-            tabsFromConfig = raw[0] as string[];
-            colorsFromConfig = raw[1] as string[];
-            widgetsRaw = raw[2];
-          } else if (
-            Array.isArray(raw) &&
-            raw.length === 2 &&
-            Array.isArray(raw[0]) &&
-            Array.isArray(raw[1])
-          ) {
-            // Старый формат: [tabs[], widgets[]]
-            tabsFromConfig = raw[0] as string[];
-            widgetsRaw = raw[1];
-          }
-
-          const mapped = Array.isArray(widgetsRaw)
-            ? widgetsRaw.map((w: any) => {
-                // Компактный формат: массив
-                if (Array.isArray(w)) {
-                  // Новый вариант с индексом таба:
-                  // [id, typeCode|type, x, y, width, height, colorIndex|color, text, tabIndex(, varName)?]
-                  if (tabsFromConfig) {
-                    const [
-                      id,
-                      typeCodeOrType,
-                      x,
-                      y,
-                      width,
-                      height,
-                      colorOrIndex,
-                      text,
-                      tabIndex,
-                      varNameMaybe,
-                    ] = w;
-
-                    // Восстанавливаем строковый тип по коду/строке
-                    let widgetType: any;
-                    if (typeof typeCodeOrType === 'number') {
-                      switch (typeCodeOrType) {
-                        case 0:
-                          widgetType = 'button';
-                          break;
-                        case 1:
-                          widgetType = 'slider';
-                          break;
-                        case 2:
-                          widgetType = 'input';
-                          break;
-                        case 3:
-                          widgetType = 'led';
-                          break;
-                        case 4:
-                          widgetType = 'label';
-                          break;
-                        case 5:
-                          widgetType = 'rect';
-                          break;
-                        case 6:
-                          widgetType = 'switch';
-                          break;
-                        default:
-                          widgetType = 'button';
-                          break;
-                      }
-                    } else {
-                      widgetType = typeCodeOrType;
-                    }
-
-                    const tabId =
-                      typeof tabIndex === 'number' &&
-                      tabIndex >= 0 &&
-                      tabIndex < tabsFromConfig.length
-                        ? tabsFromConfig[tabIndex]
-                        : 'tab_1';
-
-                    // Восстанавливаем цвет: по палитре или напрямую
-                    let color: string;
-                    if (
-                      colorsFromConfig &&
-                      typeof colorOrIndex === 'number' &&
-                      colorOrIndex >= 0 &&
-                      colorOrIndex < colorsFromConfig.length
-                    ) {
-                      color = colorsFromConfig[colorOrIndex];
-                    } else if (typeof colorOrIndex === 'string') {
-                      color = colorOrIndex;
-                    } else {
-                      color = '#ffffff';
-                    }
-
-                    let widget: any = {
-                      id,
-                      type: widgetType,
-                      x,
-                      y,
-                      width,
-                      height,
-                      color,
-                      text,
-                      tabId,
-                    };
-
-                    const varName =
-                      typeof varNameMaybe === 'string' && varNameMaybe.length > 0
-                        ? varNameMaybe
-                        : id;
-
-                    // Восстанавливаем varType по типу виджета
-                    let varType: any;
-                    switch (widget.type) {
-                      case 'button':
-                      case 'led':
-                      case 'switch':
-                        varType = 'bool';
-                        break;
-                      case 'slider':
-                        varType = 'int';
-                        break;
-                      case 'rect':
-                        varType = 'none';
-                        break;
-                      case 'input':
-                      case 'label':
-                      default:
-                        varType = 'String';
-                        break;
-                    }
-                    widget.varName = varName;
-                    widget.varType = varType;
-                    return widget;
-                  }
-
-                  // Старый компактный формат: [id, type, x, y, width, height, color, text, tabId(, varName)?]
-                  const [
-                    id,
-                    typeCodeOrType,
-                    x,
-                    y,
-                    width,
-                    height,
-                    color,
-                    text,
-                    tabId,
-                    varNameMaybe,
-                  ] = w;
-
-                  // Восстанавливаем строковый тип по коду/строке
-                  let widgetType: any;
-                  if (typeof typeCodeOrType === 'number') {
-                    switch (typeCodeOrType) {
-                      case 0:
-                        widgetType = 'button';
-                        break;
-                      case 1:
-                        widgetType = 'slider';
-                        break;
-                      case 2:
-                        widgetType = 'input';
-                        break;
-                      case 3:
-                        widgetType = 'led';
-                        break;
-                      case 4:
-                        widgetType = 'label';
-                        break;
-                      case 5:
-                        widgetType = 'rect';
-                        break;
-                      case 6:
-                        widgetType = 'switch';
-                        break;
-                      default:
-                        widgetType = 'button';
-                        break;
-                    }
-                  } else {
-                    widgetType = typeCodeOrType;
-                  }
-
-                  let widget: any = {
-                    id,
-                    type: widgetType,
-                    x,
-                    y,
-                    width,
-                    height,
-                    color,
-                    text,
-                    tabId: tabId ?? 'tab_1',
-                  };
-                  const varName =
-                    typeof varNameMaybe === 'string' && varNameMaybe.length > 0
-                      ? varNameMaybe
-                      : id;
-                  // Восстанавливаем varType по типу виджета
-                  let varType: any;
-                  switch (widget.type) {
-                    case 'button':
-                    case 'led':
-                    case 'switch':
-                      varType = 'bool';
+                let widgetType: any;
+                if (typeof typeCodeOrType === 'number') {
+                  switch (typeCodeOrType) {
+                    case 0:
+                      widgetType = 'button';
                       break;
-                    case 'slider':
-                      varType = 'int';
+                    case 1:
+                      widgetType = 'slider';
                       break;
-                    case 'rect':
-                      varType = 'none';
+                    case 2:
+                      widgetType = 'input';
                       break;
-                    case 'input':
-                    case 'label':
+                    case 3:
+                      widgetType = 'led';
+                      break;
+                    case 4:
+                      widgetType = 'label';
+                      break;
+                    case 5:
+                      widgetType = 'rect';
+                      break;
+                    case 6:
+                      widgetType = 'switch';
+                      break;
                     default:
-                      varType = 'String';
+                      widgetType = 'button';
                       break;
                   }
-                  widget.varName = varName;
-                  widget.varType = varType;
-                  return widget;
+                } else {
+                  widgetType = typeCodeOrType;
                 }
 
-                // Обратная совместимость: старый объектный формат
-                let base = w;
-                if (Array.isArray(w.g) && w.g.length >= 4) {
-                  const [x, y, width, height] = w.g;
-                  const { g, ...rest } = w;
-                  base = { ...rest, x, y, width, height };
-                }
-                if (!base.varType) {
-                  let varType: any;
-                  switch (base.type) {
-                    case 'button':
-                    case 'led':
-                    case 'switch':
-                      varType = 'bool';
-                      break;
-                    case 'slider':
-                      varType = 'int';
-                      break;
-                    case 'rect':
-                      varType = 'none';
-                      break;
-                    case 'input':
-                    case 'label':
-                    default:
-                      varType = 'String';
-                      break;
-                  }
-                  base = { ...base, varType };
-                }
-                return base;
-              })
-            : widgetsRaw;
-          setWidgets(mapped);
-        } else {
-          const parts = message.split(':');
-          if (parts.length === 2) {
-            const varName = parts[0];
-            const varVal = parts[1];
+                const tabId =
+                  typeof tabIndex === 'number' &&
+                  tabIndex >= 0 &&
+                  tabIndex < tabsFromConfig.length
+                    ? tabsFromConfig[tabIndex]
+                    : 'tab_1';
 
-            // Глобальное сообщение: SYSMSG:текст
-            if (varName === 'SYSMSG') {
-              const store = useEditorStore.getState();
-              store.setGlobalMessage(varVal);
-              startGlobalBeep(store.globalBeepMs || 400);
-              return;
+                let color: string;
+                if (
+                  colorsFromConfig &&
+                  typeof colorOrIndex === 'number' &&
+                  colorOrIndex >= 0 &&
+                  colorOrIndex < colorsFromConfig.length
+                ) {
+                  color = colorsFromConfig[colorOrIndex];
+                } else if (typeof colorOrIndex === 'string') {
+                  color = colorOrIndex;
+                } else {
+                  color = '#ffffff';
+                }
+
+                let widget: any = {
+                  id,
+                  type: widgetType,
+                  x,
+                  y,
+                  width,
+                  height,
+                  color,
+                  text,
+                  tabId,
+                };
+
+                const varName =
+                  typeof varNameMaybe === 'string' && varNameMaybe.length > 0
+                    ? varNameMaybe
+                    : id;
+
+                let varType: any;
+                switch (widget.type) {
+                  case 'button':
+                  case 'led':
+                  case 'switch':
+                    varType = 'bool';
+                    break;
+                  case 'slider':
+                    varType = 'int';
+                    break;
+                  case 'rect':
+                    varType = 'none';
+                    break;
+                  case 'input':
+                  case 'label':
+                  default:
+                    varType = 'String';
+                    break;
+                }
+                widget.varName = varName;
+                widget.varType = varType;
+                return widget;
+              }
+
+              const [
+                id,
+                typeCodeOrType,
+                x,
+                y,
+                width,
+                height,
+                color,
+                text,
+                tabId,
+                varNameMaybe,
+              ] = w;
+
+              let widgetType: any;
+              if (typeof typeCodeOrType === 'number') {
+                switch (typeCodeOrType) {
+                  case 0:
+                    widgetType = 'button';
+                    break;
+                  case 1:
+                    widgetType = 'slider';
+                    break;
+                  case 2:
+                    widgetType = 'input';
+                    break;
+                  case 3:
+                    widgetType = 'led';
+                    break;
+                  case 4:
+                    widgetType = 'label';
+                    break;
+                  case 5:
+                    widgetType = 'rect';
+                    break;
+                  case 6:
+                    widgetType = 'switch';
+                    break;
+                  default:
+                    widgetType = 'button';
+                    break;
+                }
+              } else {
+                widgetType = typeCodeOrType;
+              }
+
+              let widget: any = {
+                id,
+                type: widgetType,
+                x,
+                y,
+                width,
+                height,
+                color,
+                text,
+                tabId: tabId ?? 'tab_1',
+              };
+              const varName =
+                typeof varNameMaybe === 'string' && varNameMaybe.length > 0
+                  ? varNameMaybe
+                  : id;
+              let varType: any;
+              switch (widget.type) {
+                case 'button':
+                case 'led':
+                case 'switch':
+                  varType = 'bool';
+                  break;
+                case 'slider':
+                  varType = 'int';
+                  break;
+                case 'rect':
+                  varType = 'none';
+                  break;
+                case 'input':
+                case 'label':
+                default:
+                  varType = 'String';
+                  break;
+              }
+              widget.varName = varName;
+              widget.varType = varType;
+              return widget;
             }
 
-            // Находим виджет по varName и обновляем его
-            const widget = useEditorStore.getState().widgets.find(w => w.varName === varName);
-            if (widget) {
-              updateWidget(widget.id, { text: varVal });
+            let base = w;
+            if (Array.isArray(w.g) && w.g.length >= 4) {
+              const [x, y, width, height] = w.g;
+              const { g, ...rest } = w;
+              base = { ...rest, x, y, width, height };
             }
-          }
-        }
-      };
+            if (!base.varType) {
+              let varType: any;
+              switch (base.type) {
+                case 'button':
+                case 'led':
+                case 'switch':
+                  varType = 'bool';
+                  break;
+                case 'slider':
+                  varType = 'int';
+                  break;
+                case 'rect':
+                  varType = 'none';
+                  break;
+                case 'input':
+                case 'label':
+                default:
+                  varType = 'String';
+                  break;
+              }
+              base = { ...base, varType };
+            }
+            return base;
+          })
+        : widgetsRaw;
 
-    } catch (e) { 
-      console.error("Connection setup error", e);
+      setWidgets(mapped);
+      setConnected(true);
+      setMode('live');
+    } catch (err: any) {
+      console.error('HTTP connect error', err);
       setConnected(false);
+      const msg = err?.message || String(err);
+      if (msg.includes('fetch') || msg.includes('Failed')) {
+        alert('Не удалось подключиться. Проверьте: 1) IP устройства 2) устройство в той же сети 3) перепрошейте с CORS (Generate Code заново).');
+      } else {
+        alert('Ошибка: ' + msg);
+      }
     }
   };
 
-  const sendToEsp = (varName: string, value: string) => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(`${varName}:${value}`);
+  const sendToEsp = (varName: string, value: string, widgetType?: 'switch' | 'slider' | 'input') => {
+    if (!espIp) return;
+    const setVarName = (widgetType === 'switch' || widgetType === 'slider' || widgetType === 'input')
+      ? `${varName}_out`
+      : varName;
+    fetch(
+      `http://${espIp}/set?var=${encodeURIComponent(
+        setVarName,
+      )}&value=${encodeURIComponent(value)}`,
+    ).catch(() => {});
+  };
+
+  const fallbackCopy = (text: string) => {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      if (document.execCommand('copy')) {
+        setCopyToastVisible(true);
+        window.setTimeout(() => setCopyToastVisible(false), 2000);
+      } else {
+        alert('Скопируйте код вручную (Ctrl+C после выделения).');
+      }
+    } finally {
+      document.body.removeChild(ta);
+    }
   };
 
   const handleGenerateCode = () => {
@@ -788,9 +813,56 @@ function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [selectedId, removeWidget, copyWidget, pasteWidget, mode]);
 
+  // Опрос /state только в режиме Live — обновление LED, label, slider, switch, input, плашка (ui_message, sound_enabled)
+  const prevSoundEnabledRef = useRef(false);
+  useEffect(() => {
+    if (!isConnected || mode !== 'live') return;
+    const interval = setInterval(async () => {
+      const { espIp: ip, widgets: ws, updateWidget: upd, mode: currentMode, globalBeepMs: beepMs } = useEditorStore.getState();
+      if (!ip || currentMode !== 'live') return;
+      try {
+        const res = await fetch(`http://${ip}/state`, {
+          signal: (AbortSignal as any).timeout(3000),
+        });
+        const state = await res.json();
+        Object.entries(state).forEach(([varName, value]) => {
+          if (varName === 'ui_message' || varName === 'sound_enabled') return; // обработаем ниже
+          const w = ws.find((x: Widget) => {
+            const isBidi = x.type === 'switch' || x.type === 'slider' || x.type === 'input';
+            return isBidi ? `${x.varName}_in` === varName : x.varName === varName;
+          });
+          if (w) {
+            if (w.type === 'button') return; // надпись кнопки не перезаписываем состоянием с МК
+            const text =
+              value === true ? '1' : value === false ? '0' : String(value);
+            upd(w.id, { text });
+            const isBidi = w.type === 'switch' || w.type === 'slider' || w.type === 'input';
+            if (isBidi) {
+              fetch(`http://${ip}/set?var=${encodeURIComponent(w.varName + '_out')}&value=${encodeURIComponent(text)}`).catch(() => {});
+            }
+          }
+        });
+        const msg = state.ui_message != null ? String(state.ui_message) : '';
+        const soundOn = state.sound_enabled === true || state.sound_enabled === 'true' || state.sound_enabled === 1 || state.sound_enabled === '1';
+        if (soundOn) setGlobalMessage(msg); // обновляем сообщение только при включённом звуке; при выключении не трогаем (удаляется только по ✕)
+        setGlobalSoundEnabled(soundOn);
+        // Звук при включении звука (переход в true), без привязки к тексту уведомления
+        if (soundOn && !prevSoundEnabledRef.current) {
+          unlockAudioForBeep();
+          startGlobalBeep(beepMs);
+        }
+        prevSoundEnabledRef.current = soundOn;
+      } catch {
+        // таймаут или сеть — просто пропускаем опрос
+      }
+    }, 500);
+    return () => clearInterval(interval);
+  }, [isConnected, mode, setGlobalMessage, setGlobalSoundEnabled]);
+
   const handleSetMode = (newMode: 'edit' | 'live') => {
     if (newMode === 'live') {
       selectWidget(null); // Снимаем выделение при переходе в Live
+      unlockAudioForBeep();
     }
     setMode(newMode);
   };
@@ -882,6 +954,16 @@ function App() {
               }}
               style={{ width: '100%', marginBottom: '10px' }}
             />
+            <button
+              type="button"
+              onMouseDown={() => {
+                unlockAudioForBeep();
+                startGlobalBeep(globalBeepMs);
+              }}
+              style={{ width: '100%', marginTop: '4px', padding: '8px', cursor: 'pointer', backgroundColor: '#0ea5e9', color: 'white', border: 'none', borderRadius: '4px' }}
+            >
+              Бип
+            </button>
           </>
         ) : (
           <>
@@ -941,9 +1023,21 @@ function App() {
             ⚙
           </button>
         )}
-        <div className="canvas-inner" style={{ backgroundColor: canvasConfig.color }}>
+        <div style={{ width: canvasConfig.width, flexShrink: 0 }}>
+          <div
+            className="canvas-inner"
+            style={{
+              width: canvasConfig.width,
+              height: canvasConfig.height,
+              minWidth: canvasConfig.width,
+              minHeight: canvasConfig.height,
+              backgroundColor: canvasConfig.color,
+              border: '1px solid #94a3b8',
+              boxSizing: 'border-box',
+            }}
+          >
           {mode === 'live' && widgets.filter((w: any) => w.type === 'input' && ((w as any).tabId || 'tab_1') === activeTabId).map((w: any) => (
-            <HtmlInput key={`html-${w.id}`} widget={w} onAction={sendToEsp} isConnected={isConnected} />
+            <HtmlInput key={`html-${w.id}`} widget={w} onAction={sendToEsp} isConnected={isConnected} onTextChange={(id, text) => updateWidget(id, { text })} />
           ))}
           <Stage width={canvasConfig.width} height={canvasConfig.height} onMouseDown={(e: any) => { if (e.target === e.target.getStage()) selectWidget(null); }}>
             <Layer>
@@ -978,28 +1072,29 @@ function App() {
               ))}
             </Layer>
           </Stage>
-        </div>
-        <div
-          className="global-status-bar"
-          style={{
-            width: canvasConfig.width,
-            maxWidth: '100%',
-          }}
-        >
-          <span className="global-status-text">
-            {globalMessage || ''}
-          </span>
-          {globalMessage && (
-            <button
-              className="global-status-clear"
-              onClick={() => {
-                stopGlobalBeep();
-                setGlobalMessage('');
-              }}
-            >
-              ✕
-            </button>
-          )}
+          </div>
+          <div
+            className="global-status-bar"
+            style={{
+              width: canvasConfig.width,
+              boxSizing: 'border-box',
+            }}
+          >
+            <span className="global-status-text">
+              {globalMessage || ''}
+            </span>
+            {globalMessage && (
+              <button
+                className="global-status-clear"
+                onClick={() => {
+                  stopGlobalBeep();
+                  setGlobalMessage('');
+                }}
+              >
+                ✕
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1018,8 +1113,39 @@ function App() {
                 const selectedWidget = widgets.find(w => w.id === selectedId);
                 if (!selectedWidget || selectedWidget.type === 'rect') return null;
                 const isBoolLocked = selectedWidget.type === 'button' || selectedWidget.type === 'switch' || selectedWidget.type === 'led';
+                const isBidiWidget = selectedWidget.type === 'switch' || selectedWidget.type === 'slider' || selectedWidget.type === 'input';
                 return (
                   <>
+                    {isBidiWidget && (
+                      <div style={{ marginBottom: '12px', padding: '8px', background: '#f0f9ff', borderRadius: '6px', border: '1px solid #bae6fd' }}>
+                        <div style={{ fontSize: '11px', color: '#0369a1', marginBottom: '6px', fontWeight: 600 }}>Две переменные в коде МК</div>
+                        <div style={{ fontSize: '12px', color: '#0c4a6e' }}>
+                          <code style={{ background: '#e0f2fe', padding: '2px 4px' }}>{selectedWidget.varName || selectedWidget.id}_out</code> // out<br />
+                          <code style={{ background: '#e0f2fe', padding: '2px 4px' }}>{selectedWidget.varName || selectedWidget.id}_in</code> // in
+                        </div>
+                      </div>
+                    )}
+                    {selectedWidget.type === 'button' && (
+                      <>
+                        <label style={{ fontSize: '12px' }}>Текст на кнопке:</label>
+                        <input
+                          type="text"
+                          value={selectedWidget.text ?? ''}
+                          onChange={(e) => updateWidget(selectedId, { text: e.target.value })}
+                          style={{ width: '100%', marginBottom: '10px' }}
+                        />
+                      </>
+                    )}
+                    <>
+                      <label style={{ fontSize: '12px' }}>Подпись над виджетом:</label>
+                      <input
+                        type="text"
+                        value={selectedWidget.caption ?? ''}
+                        onChange={(e) => updateWidget(selectedId, { caption: e.target.value })}
+                        style={{ width: '100%', marginBottom: '10px' }}
+                        placeholder="Текст над виджетом"
+                      />
+                    </>
                     <label style={{ fontSize: '12px' }}>Variable Name:</label>
                     <input
                       type="text"
@@ -1071,9 +1197,17 @@ function App() {
               <button onClick={handleGenerateCode} style={{ padding: '10px', backgroundColor: '#3b82f6', color: 'white', border: 'none', borderRadius: '4px' }}>Download .ino</button>
               <button
                 onClick={() => {
-                  navigator.clipboard.writeText(generateArduinoCode(widgets, canvasConfig));
-                  setCopyToastVisible(true);
-                  window.setTimeout(() => setCopyToastVisible(false), 2000);
+                  const code = generateArduinoCode(widgets, canvasConfig);
+                  if (navigator.clipboard?.writeText) {
+                    navigator.clipboard.writeText(code).then(() => {
+                      setCopyToastVisible(true);
+                      window.setTimeout(() => setCopyToastVisible(false), 2000);
+                    }).catch(() => {
+                      fallbackCopy(code);
+                    });
+                  } else {
+                    fallbackCopy(code);
+                  }
                 }}
                 style={{ padding: '10px', backgroundColor: '#10b981', color: 'white', border: 'none', borderRadius: '4px' }}
               >

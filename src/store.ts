@@ -8,6 +8,8 @@ export interface Widget {
   width: number;
   height: number;
   text?: string;
+  /** Текст над виджетом (кроме rect) */
+  caption?: string;
   color: string;
   varName: string;
   varType: 'int' | 'float' | 'bool' | 'String' | 'none';
@@ -29,6 +31,7 @@ interface EditorState {
   activeTabId: string;
   globalMessage: string;
   globalBeepMs: number;
+  globalSoundEnabled: boolean;
   setWidgets: (widgets: Widget[]) => void;
   setEspIp: (ip: string) => void;
   setConnected: (status: boolean) => void;
@@ -45,6 +48,7 @@ interface EditorState {
   renameTab: (id: string, name: string) => void;
   setGlobalMessage: (msg: string) => void;
   setGlobalBeepMs: (ms: number) => void;
+  setGlobalSoundEnabled: (v: boolean) => void;
 }
 
 export const useEditorStore = create<EditorState>((set) => ({
@@ -59,6 +63,7 @@ export const useEditorStore = create<EditorState>((set) => ({
   activeTabId: localStorage.getItem('activeTabId') || 'tab_1',
   globalMessage: '',
   globalBeepMs: Number(localStorage.getItem('globalBeepMs') || '400') || 400,
+  globalSoundEnabled: true,
   setWidgets: (widgets) => {
     set({ widgets });
     localStorage.setItem('widgets', JSON.stringify(widgets));
@@ -70,7 +75,9 @@ export const useEditorStore = create<EditorState>((set) => ({
   setConnected: (isConnected) => set({ isConnected }),
   setMode: (mode) => set({ mode }),
   addWidget: (type) => set((state) => {
-    const id = `${type}_${Math.floor(Math.random() * 1000)}`;
+    const short: Record<string, string> = { button: 'btn', slider: 'sl', input: 'in', led: 'led', label: 'lbl', rect: 'r', switch: 'sw' };
+    const prefix = short[type] ?? type;
+    const id = `${prefix}_${Math.floor(Math.random() * 1000)}`;
     const currentTabId = state.activeTabId || 'tab_1';
     const newWidgets: Widget[] = [
       ...state.widgets,
@@ -90,6 +97,7 @@ export const useEditorStore = create<EditorState>((set) => ({
           : type === 'switch' || type === 'slider'
           ? '0'
           : undefined,
+        caption: type === 'rect' ? undefined : '',
         color: type === 'input' ? '#ffffff' : type === 'led' ? '#ff0000' : type === 'label' ? 'transparent' : type === 'rect' ? '#cccccc' : type === 'switch' ? '#10b981' : '#3b82f6',
         varName: id,
         varType: type === 'button' || type === 'led' || type === 'switch' ? 'bool' : type === 'slider' ? 'int' : type === 'rect' ? 'none' : 'String',
@@ -141,7 +149,9 @@ export const useEditorStore = create<EditorState>((set) => ({
   })),
   pasteWidget: () => set((state) => {
     if (!state.clipboard) return state;
-    const newId = `${state.clipboard.type}_${Math.floor(Math.random() * 1000)}`;
+    const short: Record<string, string> = { button: 'btn', slider: 'sl', input: 'in', led: 'led', label: 'lbl', rect: 'r', switch: 'sw' };
+    const prefix = short[state.clipboard.type] ?? state.clipboard.type;
+    const newId = `${prefix}_${Math.floor(Math.random() * 1000)}`;
     const newWidget = {
       ...state.clipboard,
       id: newId,
@@ -208,4 +218,5 @@ export const useEditorStore = create<EditorState>((set) => ({
     localStorage.setItem('globalBeepMs', String(clamped));
     return { globalBeepMs: clamped };
   }),
+  setGlobalSoundEnabled: (v) => set({ globalSoundEnabled: v }),
 }));
