@@ -1,7 +1,8 @@
 {
-  "name": "remote-xy-clone",
+  "name": "Flprog-Web-UI-Generator",
   "version": "0.1.0",
   "private": true,
+  "homepage": "https://phazz1980.github.io/Flprog-Web-UI-Generator",
   "dependencies": {
     "@testing-library/dom": "^10.4.1",
     "@testing-library/jest-dom": "^6.9.1",
@@ -22,6 +23,9 @@
     "zustand": "^5.0.11"
   },
   "scripts": {
+    "prepare:parser": "node scripts/copy-parser.mjs",
+    "prestart": "npm run prepare:parser",
+    "prebuild": "npm run prepare:parser",
     "start": "react-scripts start",
     "build": "react-scripts build",
     "test": "react-scripts test",

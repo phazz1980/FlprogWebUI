@@ -791,15 +791,75 @@ function App() {
     }
   };
 
+  const getCreationStamp = () => {
+    const now = new Date();
+    const yy = String(now.getFullYear()).slice(-2);
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const dd = String(now.getDate()).padStart(2, '0');
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mi = String(now.getMinutes()).padStart(2, '0');
+    return `${yy}${mm}${dd}_${hh}${mi}`;
+  };
+
   const handleGenerateCode = () => {
+    const stamp = getCreationStamp();
+    const baseName = `Flprog_WebUI_${stamp}`;
     const code = generateArduinoCode(widgets, canvasConfig);
     const blob = new Blob([code], { type: 'text/plain' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'ESP32_WebUI.ino';
+    a.download = `${baseName}.ino`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleGenerateUbiBlock = () => {
+    const parserApi = window as any;
+    if (
+      typeof parserApi.parseArduinoCode !== 'function' ||
+      typeof parserApi.extractFunctionBody !== 'function' ||
+      typeof parserApi.createUbiXmlSixx !== 'function'
+    ) {
+      alert('Parser scripts are not loaded yet. Please reload the page and try again.');
+      return;
+    }
+
+    try {
+      const stamp = getCreationStamp();
+      const blockName = `Flprog_WebUI_${stamp}`;
+      const inoCode = generateArduinoCode(widgets, canvasConfig);
+      const parsed = parserApi.parseArduinoCode(inoCode);
+      const setupCode = parserApi.extractFunctionBody(inoCode, 'setup');
+      const loopCode = parserApi.extractFunctionBody(inoCode, 'loop');
+
+      const xml = parserApi.createUbiXmlSixx(
+        blockName,
+        '',
+        parsed.variables || {},
+        parsed.functions || {},
+        parsed.global_includes || [],
+        parsed.defines || [],
+        parsed.extra_declarations || [],
+        parsed.static_declarations || [],
+        setupCode || '',
+        loopCode || '',
+        Boolean(parsed.enable_input_by_marker),
+        parsed.block_name_by_marker || blockName,
+        Boolean(parsed.not_can_many_use_by_marker)
+      );
+
+      const blob = new Blob([xml], { type: 'application/xml' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${blockName}.ubi`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (error: any) {
+      console.error('UBI generation error', error);
+      alert(`Не удалось сформировать блок .ubi: ${error?.message || 'unknown error'}`);
+    }
   };
 
   useEffect(() => {
@@ -1195,6 +1255,12 @@ function App() {
             <textarea readOnly value={generateArduinoCode(widgets, canvasConfig)} style={{ flex: 1, fontFamily: 'monospace' }} />
             <div style={{ marginTop: '10px', display: 'flex', gap: '10px' }}>
               <button onClick={handleGenerateCode} style={{ padding: '10px', backgroundColor: '#3b82f6', color: 'white', border: 'none', borderRadius: '4px' }}>Download .ino</button>
+              <button
+                onClick={handleGenerateUbiBlock}
+                style={{ padding: '10px', backgroundColor: '#f59e0b', color: 'white', border: 'none', borderRadius: '4px' }}
+              >
+                Получить блок (.ubi)
+              </button>
               <button
                 onClick={() => {
                   const code = generateArduinoCode(widgets, canvasConfig);

@@ -109,56 +109,38 @@ export const generateArduinoCode = (widgets: Widget[], canvasConfig: any) => {
   stateEntriesList.push(`  server->print(",\\"ui_message\\":"); server->print("\\""); server->print(ui_message); server->print("\\"");`);
   const stateEntries = stateEntriesList.join('\n');
 
-  return `/*
-   ESP32 + Flprog_Ethernet Web UI (HTTP + JSON config)
-   Скетч сгенерирован автоматически.
-   1) Задайте SSID/PASS в setup().
-   2) Используйте внешнее Web-приложение для работы с /config и /set.
-*/
-
+  return `/* @once */
 #include "flprogWebServer.h"
 
-// Интерфейс WiFi и веб-сервер
-FLProgWebServer WebServer(&FLPROG_WIFI_INTERFACE1, 80);
+int port=80; //par
+FLProgWebServer WebServer(&FLPROG_WIFI_INTERFACE1, port);
 
-// Конфигурация UI (JSON, такой же формат, как раньше)
 const char config_json[] =
 R"rawliteral(
 ${configJson}
 )rawliteral";
 
-// Переменные под виджеты
 ${globalVars}
-${hasSoundEnabledWidget ? '' : 'bool sound_enabled; // in (если нет переключателя с именем sound_enabled)\n'}
+${hasSoundEnabledWidget ? '' : 'bool sound_enabled; // in\n'}
 String ui_message; // in
 
 void setup() {
   Serial.begin(115200);
 
-  // Маршруты веб-сервера
   WebServer.addHandler("", handleRoot);
   WebServer.addHandler("/", handleRoot);
-  WebServer.addHandler("/config", handleConfig); // JSON с расположением и id виджетов
-  WebServer.addHandler("/set", handleSetVar);    // команда: ?var=NAME&value=VAL
-  WebServer.addHandler("/state", handleState);   // текущие значения переменных (опрос из веб-приложения)
-  WebServer.addHandler("/ping", handlePing);     // используется сканером сети
+  WebServer.addHandler("/config", handleConfig);
+  WebServer.addHandler("/set", handleSetVar);
+  WebServer.addHandler("/state", handleState);
+  WebServer.addHandler("/ping", handlePing);
   WebServer.add404Page(handle404);
 }
 
 void loop() {
   WebServer.pool();
 
-  // Для виджетов Switch/Slider/Input: _out — пришло из приложения, _in — отдаётся в приложение.
-  // При необходимости копируйте _out в _in, например: switch1_in = switch1_out;
-${hasSoundEnabledWidget ? '  sound_enabled_in = sound_enabled_out; // переключатель «вкл. звука» на экране\n' : ''}
-  // Здесь ваша пользовательская логика с переменными виджетов
-
-  // Звук в приложении: установите sound_enabled = true и ui_message = "текст" при событии с МК.
-  // Чтобы следующий сигнал снова проиграл звук — сбросьте ui_message = "" после события, затем снова установите при новом событии.
-  // Пример: if (digitalRead(BUTTON_PIN)) { sound_enabled = true; ui_message = "Нажатие"; } else { ui_message = ""; }
+${hasSoundEnabledWidget ? '  sound_enabled_in = sound_enabled_out;\n' : ''}
 }
-
-// ----------------- HTTP handlers --------------------
 
 void handleRoot(FLProgWebServer *server) {
   server->print(
@@ -169,7 +151,7 @@ void handleRoot(FLProgWebServer *server) {
     "<!DOCTYPE HTML><html><head><meta charset=\\"utf-8\\">"
     "<title>ESP32 Web UI</title></head><body>"
     "<h1>ESP32 Web UI (Flprog_Ethernet)</h1>"
-    "<p>Используйте внешнее Web-приложение для работы с этим устройством.</p>"
+    "<p>Use external Web app to work with this device.</p>"
     "</body></html>"
   );
 }
@@ -191,7 +173,6 @@ void handleSetVar(FLProgWebServer *server) {
     return;
   }
 
-  // Простейший роутинг по varName
   if (false) {
   }
 ${setHandlers}
