@@ -1,4 +1,4 @@
-import { Widget } from './store';
+import { Panel, TagVar, tagVars } from './crab';
 
 const escapeCppString = (value: string): string =>
   (value ?? '')
@@ -6,108 +6,71 @@ const escapeCppString = (value: string): string =>
     .replace(/"/g, '\\"')
     .replace(/\n/g, '\\n');
 
-export const generateArduinoCode = (widgets: Widget[], canvasConfig: any) => {
-  const usedWidgets = widgets.filter((w) => w.varType !== 'none');
-  const widgetsWithVars = usedWidgets;
+/**
+ * Прошивка отдаёт внешнему приложению (CrabDashbord):
+ *   /config  - JSON панели (теги и виджеты),
+ *   /state   - значения тегов: ключ = имя переменной (ident), для записываемых тегов значение берётся из <ident>_in,
+ *   /set     - запись: var=<ident>&value=..., пишет в <ident>_out,
+ *   /ping    - ESP32-WEBUI.
+ */
+export const generateArduinoCode = (panel: Panel | null | undefined): string => {
+  const vars: TagVar[] = tagVars(panel);
+  const configJson = JSON.stringify(panel ?? { version: 1, tags: [], widgets: [] });
 
-  const tabIds = Array.from(
-    new Set(usedWidgets.map((w) => w.tabId ?? 'tab_1')),
-  );
+  const soundVar = vars.find((v) => v.ident === 'sound_enabled');
 
-  const compactWidgets = usedWidgets.map((w) => {
-    const tabId = w.tabId ?? 'tab_1';
-    const tabIndex = Math.max(0, tabIds.indexOf(tabId));
-    const typeCode =
-      w.type === 'button'
-        ? 0
-        : w.type === 'slider'
-        ? 1
-        : w.type === 'input'
-        ? 2
-        : w.type === 'led'
-        ? 3
-        : w.type === 'label'
-        ? 4
-        : w.type === 'rect'
-        ? 5
-        : w.type === 'switch'
-        ? 6
-        : 0;
-    const base: any[] = [
-      w.id,
-      typeCode,
-      Math.round(w.x),
-      Math.round(w.y),
-      Math.round(w.width),
-      Math.round(w.height),
-      w.color,
-      w.text ?? '',
-      tabIndex,
-    ];
-    if (w.varName && w.varName !== w.id) {
-      base.push(w.varName);
-    }
-    return base;
-  });
-
-  const configJson = JSON.stringify([tabIds, compactWidgets]);
-
-  const isBidirectional = (w: Widget) => w.type === 'switch' || w.type === 'slider' || w.type === 'input';
-
-  const globalVars = widgetsWithVars
-    .map((w) => {
-      if (isBidirectional(w)) {
-        return `${w.varType} ${w.varName}_out; // out\n${w.varType} ${w.varName}_in; // in`;
-      }
-      const isInOnly = w.type === 'led' || w.type === 'label';
-      const isOutOnly = w.type === 'button';
-      if (isInOnly) return `${w.varType} ${w.varName}; // in`;
-      if (isOutOnly) return `${w.varType} ${w.varName}; // out`;
-      return `${w.varType} ${w.varName};`;
-    })
+  const globalVars = vars
+    .map((v) =>
+      v.writable
+        ? `${v.ctype} ${v.ident}_out; // out\n${v.ctype} ${v.ident}_in; // in`
+        : `${v.ctype} ${v.ident}; // in`,
+    )
     .join('\n');
 
-  const setHandlers = widgetsWithVars
-    .map((w) => {
-      const targetVar = isBidirectional(w) ? `${w.varName}_out` : w.varName;
-      let assign: string;
-      if (w.varType === 'int') {
-        assign = `${targetVar} = varVal.toInt();`;
-      } else if (w.varType === 'float') {
-        assign = `${targetVar} = varVal.toFloat();`;
-      } else if (w.varType === 'bool') {
-        assign = `${targetVar} = (varVal == "1" || varVal == "true");`;
-      } else {
-        assign = `${targetVar} = varVal;`;
-      }
-      const setVarName = isBidirectional(w) ? `${w.varName}_out` : w.varName;
-      return `  else if (varName == "${escapeCppString(setVarName)}") {
-    ${assign}
-  }`;
-    })
+  const assignFor = (v: TagVar): string => {
+    const target = v.writable ? `${v.ident}_out` : v.ident;
+    if (v.ctype === 'int') return `${target} = varVal.toInt();`;
+    if (v.ctype === 'float') return `${target} = varVal.toFloat();`;
+    if (v.ctype === 'bool') return `${target} = (varVal == "1" || varVal == "true");`;
+    return `${target} = varVal;`;
+  };
+
+  // Записывать по /set можно только записываемые теги
+  const setHandlers = vars
+    .filter((v) => v.writable)
+    .map(
+      (v) => `  else if (varName == "${escapeCppString(v.ident)}") {
+    ${assignFor(v)}
+  }`,
+    )
     .join('\n');
 
-  const hasSoundEnabledWidget = widgetsWithVars.some((w) => w.varName === 'sound_enabled');
-  const stateEntriesList: string[] = [];
-  widgetsWithVars.forEach((w, i) => {
-    const keyBeg = stateEntriesList.length === 0 ? '{\\"' : ',\\"';
-    const stateVar = isBidirectional(w) ? `${w.varName}_in` : w.varName;
-    const keyForState = w.varName === 'sound_enabled' ? 'sound_enabled' : stateVar;
-    const keyPart = `${keyBeg}${escapeCppString(keyForState)}\\":`;
-    const valueVar = w.varName === 'sound_enabled' ? 'sound_enabled_in' : stateVar;
-    if (w.varType === 'bool') {
-      stateEntriesList.push(`  server->print("${keyPart}"); server->print(${valueVar} ? "true" : "false");`);
-    } else if (w.varType === 'int' || w.varType === 'float') {
-      stateEntriesList.push(`  server->print("${keyPart}"); server->print(${valueVar});`);
+  const stateStatements: string[] = [];
+  const addState = (key: string, body: string) => stateStatements.push(`${key}\u0000${body}`);
+  vars.forEach((v) => {
+    const src = v.writable ? `${v.ident}_in` : v.ident;
+    if (v.ctype === 'bool') {
+      addState(v.ident, `server->print(${src} ? "true" : "false");`);
+    } else if (v.ctype === 'int' || v.ctype === 'float') {
+      addState(v.ident, `server->print(${src});`);
     } else {
-      stateEntriesList.push(`  server->print("${keyPart}"); server->print("\\""); server->print(${valueVar}); server->print("\\"");`);
+      addState(v.ident, `server->print("\\""); server->print(${src}); server->print("\\"");`);
     }
   });
-  if (!hasSoundEnabledWidget) {
-    stateEntriesList.push(`  server->print(",\\"sound_enabled\\":"); server->print(sound_enabled ? "true" : "false");`);
+  if (!soundVar) {
+    addState('sound_enabled', `server->print(sound_enabled ? "true" : "false");`);
   }
-  stateEntriesList.push(`  server->print(",\\"ui_message\\":"); server->print("\\""); server->print(ui_message); server->print("\\"");`);
-  const stateEntries = stateEntriesList.join('\n');
+  addState('ui_message', `server->print("\\""); server->print(ui_message); server->print("\\"");`);
+
+  const stateEntries = stateStatements
+    .map((s, i) => {
+      const [key, body] = s.split('\u0000');
+      const open = i === 0 ? '{' : ',';
+      return `  server->print("${open}\\"${escapeCppString(key)}\\":"); ${body}`;
+    })
+    .join('\n');
+
+  const loopSound = soundVar && soundVar.writable ? '  sound_enabled_in = sound_enabled_out;\n' : '';
 
   return `/* @once */
 #include "flprogWebServer.h"
@@ -121,7 +84,7 @@ ${configJson}
 )rawliteral";
 
 ${globalVars}
-${hasSoundEnabledWidget ? '' : 'bool sound_enabled; // in\n'}
+${soundVar ? '' : 'bool sound_enabled; // in\n'}
 String ui_message; // in
 
 void setup() {
@@ -139,7 +102,7 @@ void setup() {
 void loop() {
   WebServer.pool();
 
-${hasSoundEnabledWidget ? '  sound_enabled_in = sound_enabled_out;\n' : ''}
+${loopSound}
 }
 
 void handleRoot(FLProgWebServer *server) {

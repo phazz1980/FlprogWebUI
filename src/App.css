@@ -271,3 +271,46 @@
     transform: translateX(0);
   }
 }
+
+/* Встроенный редактор CrabDashbord */
+.editor-pane {
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  position: relative;
+}
+.editor-frame {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  background: #ffffff;
+}
+.editor-pane .global-status-bar {
+  margin-top: 0;
+  border-radius: 0;
+}
+.editor-missing {
+  padding: 24px;
+  color: #b91c1c;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.editor-missing code {
+  background: #fee2e2;
+  padding: 4px 8px;
+  border-radius: 4px;
+  width: fit-content;
+}
+@media (max-width: 768px) {
+  .editor-pane {
+    padding: 48px 0 0;
+  }
+}
+.editor-frame iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
