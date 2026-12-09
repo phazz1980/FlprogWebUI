@@ -1,0 +1,3 @@
+[submodule "public/crablogic"]
+	path = public/crablogic
+	url = https://github.com/phazz1980/CrabDashbord
