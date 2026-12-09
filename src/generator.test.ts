@@ -102,3 +102,14 @@ describe('encodeUtf16LeWithBom', () => {
     expect(decoded).toBe(text);
   });
 });
+
+describe('tag without write bound to input widget', () => {
+  it('generates no block input; keeps it when an indicator widget uses the tag', () => {
+    const base = { version: 1, tags: [{ name: 'RO', type: 'bool' as const }], widgets: [{ id: 's', type: 'switch', bind: { value: 'RO' } }] };
+    expect(tagVars(base as Panel)).toHaveLength(0);
+    expect(generateArduinoCode(base as Panel)).not.toContain('bool RO; // in');
+    const withLamp = { ...base, widgets: [...base.widgets, { id: 'l', type: 'lamp', bind: { value: 'RO' } }] };
+    expect(tagVars(withLamp as Panel)).toHaveLength(1);
+    expect(generateArduinoCode(withLamp as Panel)).toContain('bool RO; // in');
+  });
+});

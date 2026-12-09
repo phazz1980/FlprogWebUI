@@ -62,6 +62,31 @@ export const tagCType = (tag: PanelTag): CType => {
   return tag.cType === 'int' ? 'int' : 'float';
 };
 
+/** Слоты виджетов ввода (writable в манифесте CrabDashbord): виджет пишет в тег по этим ключам bind. */
+const INPUT_SLOTS: Record<string, string[]> = {
+  button: ['value'],
+  switch: ['value'],
+  slider: ['value'],
+  setpoint: ['value'],
+  text_input: ['value'],
+  net: ['ssid', 'password', 'dhcp', 'ip'],
+};
+
+/** Тег без записи, привязанный только к входам виджетов ввода: такой виджет отключён, вход блока не нужен. */
+const isDeadInputTag = (panel: Panel, name: string): boolean => {
+  let asInput = false;
+  for (const w of Array.isArray(panel.widgets) ? panel.widgets : []) {
+    const bind = (w && w.bind) || {};
+    const slots = INPUT_SLOTS[w?.type] ?? [];
+    for (const key of Object.keys(bind)) {
+      if (bind[key] !== name) continue;
+      if (!slots.includes(key)) return false; // тег нужен виджету-индикатору
+      asInput = true;
+    }
+  }
+  return asInput;
+};
+
 /** Детерминированно сопоставляет теги панели переменным МК. Один и тот же результат для генератора и для режима Live. */
 export const tagVars = (panel: Panel | null | undefined): TagVar[] => {
   const tags = Array.isArray(panel?.tags) ? (panel as Panel).tags : [];
@@ -70,6 +95,7 @@ export const tagVars = (panel: Panel | null | undefined): TagVar[] => {
   tags.forEach((tag) => {
     if (!tag || typeof tag.name !== 'string' || !tag.name) return;
     const writable = !!tag.writable;
+    if (!writable && isDeadInputTag(panel as Panel, tag.name)) return;
     const base = sanitizeIdent(tag.name);
     const free = (id: string) =>
       !used.has(id) && (!writable || (!used.has(`${id}_out`) && !used.has(`${id}_in`)));
