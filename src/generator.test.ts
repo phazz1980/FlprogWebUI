@@ -1,4 +1,4 @@
-import { generateArduinoCode } from './generator';
+import { encodeUtf16LeWithBom, generateArduinoCode } from './generator';
 import { sanitizeIdent, tagVars, Panel } from './crab';
 
 const panel = (tags: any[]): Panel => ({ version: 1, title: 'T', tags, widgets: [] });
@@ -31,7 +31,8 @@ describe('generateArduinoCode', () => {
     const code = generateArduinoCode(panel([]));
     expect(code).toContain('server->print("{\\"sound_enabled\\":")');
     expect(code).toContain('server->print(",\\"ui_message\\":")');
-    expect(code).not.toContain('undefined');
+    const withoutHtml = code.replace(/const char index_html\[\] =[\s\S]*?\)rawliteral";/, '');
+    expect(withoutHtml).not.toContain('undefined');
   });
 
   test('maps tags to variables and protocol keys', () => {
@@ -50,18 +51,52 @@ describe('generateArduinoCode', () => {
     expect(code).toContain('Level_out = varVal.toInt();');
     expect(code).not.toContain('varName == "Temp"'); // только записываемые теги
     expect(code).toContain('server->print("{\\"Pump1_Run\\":"); server->print(Pump1_Run_in ? "true" : "false");');
-    expect(code).toContain('server->print(",\\"Temp\\":"); server->print(Temp);');
+    expect(code).toContain('server->print(",\\"Temp\\":"); if (isnan(Temp) || isinf(Temp)) server->print("null"); else server->print(Temp);');
+    expect(code).toContain('server->print(",\\"Status_Text\\":"); printJsonStr(server, Status_Text);');
+    expect(code).toContain('void printJsonStr(FLProgWebServer *server, String s)');
+    expect(code).toContain('void handleRoot(FLProgWebServer *server);');
+    expect(code).toContain('\\"Pump1_Run\\":\\"Pump1.Run\\"');
   });
 
-  test('embeds the panel JSON as /config', () => {
+  test('embeds the panel JSON as /config and escapes rawliteral terminator', () => {
     const p = panel([{ name: 'A', type: 'bool' }]);
     const code = generateArduinoCode(p);
     expect(code).toContain(JSON.stringify(p));
+
+    const cyrillic = { version: 1, title: 'Панель управления', tags: [], widgets: [] };
+    const cyrillicCode = generateArduinoCode(cyrillic);
+    expect(cyrillicCode).toContain('\\u041f\\u0430\\u043d\\u0435\\u043b\\u044c');
+    expect(cyrillicCode).not.toContain('Панель');
+    expect(cyrillicCode).toContain('const char index_html[] =');
+    expect(cyrillicCode).toContain('window.__TAG_MAP__=');
+    expect(cyrillicCode).not.toContain('Use external Web app');
+
+    const tricky = { version: 1, title: 'x)rawliteral"y', tags: [], widgets: [] };
+    const trickyCode = generateArduinoCode(tricky);
+    expect(trickyCode).not.toContain('x)rawliteral"y');
+    expect(trickyCode).toContain('x\\u0029rawliteral\\"y');
+  });
+
+  test('reserves printJsonStr helper name', () => {
+    const v = tagVars(panel([{ name: 'printJsonStr', type: 'string' }]));
+    expect(v[0].ident).toBe('printJsonStr_1');
   });
 
   test('sound_enabled tag drives the global sound flag', () => {
     const code = generateArduinoCode(panel([{ name: 'sound_enabled', type: 'bool', writable: true }]));
     expect(code).toContain('sound_enabled_in = sound_enabled_out;');
     expect(code).not.toContain('bool sound_enabled; // in');
+  });
+});
+
+describe('encodeUtf16LeWithBom', () => {
+  test('writes UTF-16LE BOM and preserves Cyrillic without Windows-1251 mojibake', () => {
+    const text = '<sixx>Панель управления</sixx>';
+    const bytes = encodeUtf16LeWithBom(text);
+    expect(bytes[0]).toBe(0xff);
+    expect(bytes[1]).toBe(0xfe);
+    expect(bytes.length).toBe(2 + text.length * 2);
+    const decoded = Buffer.from(bytes.slice(2)).toString('utf16le');
+    expect(decoded).toBe(text);
   });
 });

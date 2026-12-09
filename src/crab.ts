@@ -36,8 +36,8 @@ const TRANSLIT: Record<string, string> = {
 
 /** Имена, которые нельзя отдавать тегам (служебные переменные и функции прошивки). */
 const RESERVED = [
-  'ui_message', 'port', 'WebServer', 'config_json', 'setup', 'loop', 'varName', 'varVal', 'server',
-  'handleRoot', 'handleConfig', 'handleSetVar', 'handleState', 'handlePing', 'handle404',
+  'ui_message', 'port', 'WebServer', 'config_json', 'index_html', 'setup', 'loop', 'varName', 'varVal', 'server',
+  'handleRoot', 'handleConfig', 'handleSetVar', 'handleState', 'handlePing', 'handle404', 'printJsonStr',
   'Serial', 'int', 'float', 'bool', 'String', 'true', 'false',
 ];
 

@@ -1,10 +1,14 @@
 import { Panel, TagVar, tagVars } from './crab';
+import { WEBUI_HTML } from './webuiHtml';
 
 const escapeCppString = (value: string): string =>
   (value ?? '')
     .replace(/\\/g, '\\\\')
     .replace(/"/g, '\\"')
     .replace(/\n/g, '\\n');
+
+const escapeJsonNonAscii = (json: string): string =>
+  json.replace(/[\u007f-\uffff]/g, (ch) => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
 
 /**
  * Прошивка отдаёт внешнему приложению (CrabDashbord):
@@ -15,7 +19,15 @@ const escapeCppString = (value: string): string =>
  */
 export const generateArduinoCode = (panel: Panel | null | undefined): string => {
   const vars: TagVar[] = tagVars(panel);
-  const configJson = JSON.stringify(panel ?? { version: 1, tags: [], widgets: [] });
+  const rawConfigJson = escapeJsonNonAscii(JSON.stringify(panel ?? { version: 1, tags: [], widgets: [] }));
+  const configJson = rawConfigJson.includes(')rawliteral')
+    ? rawConfigJson.replace(/\)rawliteral/g, '\\u0029rawliteral')
+    : rawConfigJson;
+  const tagMap: Record<string, string> = {};
+  vars.forEach((v) => {
+    tagMap[v.ident] = v.tag.name;
+  });
+  const tagMapJson = escapeJsonNonAscii(JSON.stringify(tagMap));
 
   const soundVar = vars.find((v) => v.ident === 'sound_enabled');
 
@@ -31,7 +43,7 @@ export const generateArduinoCode = (panel: Panel | null | undefined): string => 
     const target = v.writable ? `${v.ident}_out` : v.ident;
     if (v.ctype === 'int') return `${target} = varVal.toInt();`;
     if (v.ctype === 'float') return `${target} = varVal.toFloat();`;
-    if (v.ctype === 'bool') return `${target} = (varVal == "1" || varVal == "true");`;
+    if (v.ctype === 'bool') return `${target} = (varVal == "1" || varVal.equalsIgnoreCase("true"));`;
     return `${target} = varVal;`;
   };
 
@@ -51,16 +63,18 @@ export const generateArduinoCode = (panel: Panel | null | undefined): string => 
     const src = v.writable ? `${v.ident}_in` : v.ident;
     if (v.ctype === 'bool') {
       addState(v.ident, `server->print(${src} ? "true" : "false");`);
-    } else if (v.ctype === 'int' || v.ctype === 'float') {
+    } else if (v.ctype === 'int') {
       addState(v.ident, `server->print(${src});`);
+    } else if (v.ctype === 'float') {
+      addState(v.ident, `if (isnan(${src}) || isinf(${src})) server->print("null"); else server->print(${src});`);
     } else {
-      addState(v.ident, `server->print("\\""); server->print(${src}); server->print("\\"");`);
+      addState(v.ident, `printJsonStr(server, ${src});`);
     }
   });
   if (!soundVar) {
     addState('sound_enabled', `server->print(sound_enabled ? "true" : "false");`);
   }
-  addState('ui_message', `server->print("\\""); server->print(ui_message); server->print("\\"");`);
+  addState('ui_message', `printJsonStr(server, ui_message);`);
 
   const stateEntries = stateStatements
     .map((s, i) => {
@@ -78,9 +92,22 @@ export const generateArduinoCode = (panel: Panel | null | undefined): string => 
 int port=80; //par
 FLProgWebServer WebServer(&FLPROG_WIFI_INTERFACE1, port);
 
+void handleRoot(FLProgWebServer *server);
+void handleConfig(FLProgWebServer *server);
+void handleSetVar(FLProgWebServer *server);
+void printJsonStr(FLProgWebServer *server, String s);
+void handleState(FLProgWebServer *server);
+void handlePing(FLProgWebServer *server);
+void handle404(FLProgWebServer *server);
+
 const char config_json[] =
 R"rawliteral(
 ${configJson}
+)rawliteral";
+
+const char index_html[] =
+R"rawliteral(
+${WEBUI_HTML}
 )rawliteral";
 
 ${globalVars}
@@ -108,23 +135,32 @@ ${loopSound}
 void handleRoot(FLProgWebServer *server) {
   server->print(
     "HTTP/1.1 200 OK\\r\\n"
-    "Content-Type: text/html\\r\\n"
+    "Content-Type: text/html; charset=utf-8\\r\\n"
     "Connection: close\\r\\n"
     "\\r\\n"
-    "<!DOCTYPE HTML><html><head><meta charset=\\"utf-8\\">"
-    "<title>ESP32 Web UI</title></head><body>"
-    "<h1>ESP32 Web UI (Flprog_Ethernet)</h1>"
-    "<p>Use external Web app to work with this device.</p>"
-    "</body></html>"
   );
+  const size_t len = sizeof(index_html) - 1;
+  for (size_t i = 0; i < len; i += 1024) {
+    size_t chunk = len - i;
+    if (chunk > 1024) chunk = 1024;
+    server->write((const uint8_t *)(index_html + i), chunk);
+  }
+  server->print("<script>window.__TAG_MAP__=");
+  server->print("${escapeCppString(tagMapJson)}");
+  server->print(";</script>");
 }
 
 void handleConfig(FLProgWebServer *server) {
   server->print("HTTP/1.1 200 OK\\r\\n");
   server->print("Access-Control-Allow-Origin: *\\r\\n");
-  server->print("Content-Type: application/json\\r\\n");
+  server->print("Content-Type: application/json; charset=utf-8\\r\\n");
   server->print("Connection: close\\r\\n\\r\\n");
-  server->print(config_json);
+  const size_t len = sizeof(config_json) - 1;
+  for (size_t i = 0; i < len; i += 1024) {
+    size_t chunk = len - i;
+    if (chunk > 1024) chunk = 1024;
+    server->write((const uint8_t *)(config_json + i), chunk);
+  }
 }
 
 void handleSetVar(FLProgWebServer *server) {
@@ -145,6 +181,19 @@ ${setHandlers}
   server->print("Content-Type: application/json\\r\\n");
   server->print("Connection: close\\r\\n\\r\\n");
   server->print("{\\"ok\\":true}");
+}
+
+void printJsonStr(FLProgWebServer *server, String s) {
+  server->print("\\"");
+  for (size_t i = 0; i < s.length(); i++) {
+    char c = s[i];
+    if (c == '"' || c == '\\\\') { server->print('\\\\'); server->print(c); }
+    else if (c == '\\n') { server->print("\\\\n"); }
+    else if (c == '\\r') { server->print("\\\\r"); }
+    else if (c == '\\t') { server->print("\\\\t"); }
+    else if ((unsigned char)c >= 0x20) { server->print(c); }
+  }
+  server->print("\\"");
 }
 
 void handleState(FLProgWebServer *server) {
@@ -180,4 +229,17 @@ void handle404(FLProgWebServer *server) {
   );
 }
 `;
+};
+
+/** Кодирует строку в UTF-16LE с BOM (0xFF 0xFE), как ожидает FLProg для файлов .ubi. */
+export const encodeUtf16LeWithBom = (text: string): Uint8Array => {
+  const bytes = new Uint8Array(2 + text.length * 2);
+  bytes[0] = 0xff;
+  bytes[1] = 0xfe;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    bytes[2 + i * 2] = code & 0xff;
+    bytes[2 + i * 2 + 1] = (code >> 8) & 0xff;
+  }
+  return bytes;
 };

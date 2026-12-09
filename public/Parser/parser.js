@@ -14,10 +14,63 @@ const PRIMITIVE_TYPE_REGEX = new RegExp(
   '^(' + PRIMITIVE_TYPES_LIST.map(t => t.replace(/\s+/g, '\\s+')).join('|') + ')\\b\\s+(.+)$'
 );
 
+function matchRawStringEnd(text, idx) {
+  if (text[idx] !== 'R' || text[idx + 1] !== '"') return -1;
+  if (idx > 0 && /[A-Za-z0-9_]/.test(text[idx - 1])) return -1;
+  const sub = text.slice(idx, idx + 20);
+  const m = sub.match(/^R"([^()\s\\]{0,16})\(/);
+  if (!m) return -1;
+  const closeToken = ')' + m[1] + '"';
+  const closePos = text.indexOf(closeToken, idx + m[0].length);
+  return closePos === -1 ? text.length : closePos + closeToken.length;
+}
+
 export function maskComments(text) {
-  let t = text.replace(/\/\*[\s\S]*?\*\//g, match => ' '.repeat(match.length));
-  t = t.replace(/\/\/[^\n]*/g, match => ' '.repeat(match.length));
-  return t;
+  const out = [];
+  let inString = false, stringChar = '', escape = false;
+  for (let i = 0; i < text.length; ) {
+    const ch = text[i];
+    if (inString) {
+      out.push(ch);
+      if (escape) escape = false;
+      else if (ch === '\\') escape = true;
+      else if (ch === stringChar) inString = false;
+      i++;
+      continue;
+    }
+    const rawEnd = matchRawStringEnd(text, i);
+    if (rawEnd !== -1) {
+      out.push(text.slice(i, rawEnd));
+      i = rawEnd;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inString = true;
+      stringChar = ch;
+      out.push(ch);
+      i++;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      const stop = end === -1 ? text.length : end + 2;
+      for (let j = i; j < stop; j++) out.push(text[j] === '\n' ? '\n' : ' ');
+      i = stop;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '/') {
+      let j = i;
+      while (j < text.length && text[j] !== '\n') {
+        out.push(' ');
+        j++;
+      }
+      i = j;
+      continue;
+    }
+    out.push(ch);
+    i++;
+  }
+  return out.join('');
 }
 
 export function extractFunctionBody(code, funcName) {
@@ -183,6 +236,12 @@ function splitTopLevel(text, delimiter) {
       else if (ch === stringChar) inString = false;
       continue;
     }
+    const rawEnd = matchRawStringEnd(text, i);
+    if (rawEnd !== -1) {
+      buf.push(text.slice(i, rawEnd));
+      i = rawEnd - 1;
+      continue;
+    }
     if (ch === '"' || ch === "'") {
       inString = true;
       stringChar = ch;
@@ -215,6 +274,11 @@ function splitInitializer(decl) {
       if (escape) escape = false;
       else if (ch === '\\') escape = true;
       else if (ch === stringChar) inString = false;
+      continue;
+    }
+    const rawEnd = matchRawStringEnd(decl, idx);
+    if (rawEnd !== -1) {
+      idx = rawEnd - 1;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -250,6 +314,12 @@ function splitStatements(text) {
       if (escape) escape = false;
       else if (ch === '\\') escape = true;
       else if (ch === stringChar) inString = false;
+      continue;
+    }
+    const rawEnd = matchRawStringEnd(text, idx);
+    if (rawEnd !== -1) {
+      buf.push(text.slice(idx, rawEnd));
+      idx = rawEnd - 1;
       continue;
     }
     if (ch === '"' || ch === "'") {
