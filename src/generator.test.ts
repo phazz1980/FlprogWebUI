@@ -31,7 +31,7 @@ describe('generateArduinoCode', () => {
     const code = generateArduinoCode(panel([]));
     expect(code).toContain('server->print("{\\"sound_enabled\\":")');
     expect(code).toContain('server->print(",\\"ui_message\\":")');
-    const withoutHtml = code.replace(/const char index_html\[\] =[\s\S]*?\)rawliteral";/, '');
+    const withoutHtml = code.replace(/const char index_html\[\] PROGMEM =[\s\S]*?\)rawliteral";/, '');
     expect(withoutHtml).not.toContain('undefined');
   });
 
@@ -67,7 +67,9 @@ describe('generateArduinoCode', () => {
     const cyrillicCode = generateArduinoCode(cyrillic);
     expect(cyrillicCode).toContain('\\u041f\\u0430\\u043d\\u0435\\u043b\\u044c');
     expect(cyrillicCode).not.toContain('Панель');
-    expect(cyrillicCode).toContain('const char index_html[] =');
+    expect(cyrillicCode).toContain('const char index_html[] PROGMEM =');
+    expect(cyrillicCode).toContain('const char config_json[] PROGMEM =');
+    expect(cyrillicCode).toContain('memcpy_P(buf, index_html + i, chunk);');
     expect(cyrillicCode).toContain('window.__TAG_MAP__=');
     expect(cyrillicCode).not.toContain('Use external Web app');
 

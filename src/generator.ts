@@ -100,12 +100,12 @@ void handleState(FLProgWebServer *server);
 void handlePing(FLProgWebServer *server);
 void handle404(FLProgWebServer *server);
 
-const char config_json[] =
+const char config_json[] PROGMEM =
 R"rawliteral(
 ${configJson}
 )rawliteral";
 
-const char index_html[] =
+const char index_html[] PROGMEM =
 R"rawliteral(
 ${WEBUI_HTML}
 )rawliteral";
@@ -140,14 +140,18 @@ void handleRoot(FLProgWebServer *server) {
     "\\r\\n"
   );
   const size_t len = sizeof(index_html) - 1;
-  for (size_t i = 0; i < len; i += 1024) {
+  uint8_t buf[512];
+  for (size_t i = 0; i < len; i += sizeof(buf)) {
     size_t chunk = len - i;
-    if (chunk > 1024) chunk = 1024;
-    server->write((const uint8_t *)(index_html + i), chunk);
+    if (chunk > sizeof(buf)) chunk = sizeof(buf);
+    memcpy_P(buf, index_html + i, chunk);
+    server->write(buf, chunk);
+    delay(2);
   }
   server->print("<script>window.__TAG_MAP__=");
   server->print("${escapeCppString(tagMapJson)}");
   server->print(";</script>");
+  delay(10);
 }
 
 void handleConfig(FLProgWebServer *server) {
@@ -156,10 +160,13 @@ void handleConfig(FLProgWebServer *server) {
   server->print("Content-Type: application/json; charset=utf-8\\r\\n");
   server->print("Connection: close\\r\\n\\r\\n");
   const size_t len = sizeof(config_json) - 1;
-  for (size_t i = 0; i < len; i += 1024) {
+  uint8_t buf[512];
+  for (size_t i = 0; i < len; i += sizeof(buf)) {
     size_t chunk = len - i;
-    if (chunk > 1024) chunk = 1024;
-    server->write((const uint8_t *)(config_json + i), chunk);
+    if (chunk > sizeof(buf)) chunk = sizeof(buf);
+    memcpy_P(buf, config_json + i, chunk);
+    server->write(buf, chunk);
+    delay(2);
   }
 }
 
