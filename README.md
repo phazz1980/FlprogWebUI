@@ -1,46 +1,100 @@
-# Getting Started with Create React App
+# FlprogWebUI
 
-This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
+Генератор веб-интерфейса для контроллеров ESP8266 / ESP32, программируемых в **FLProg**.
 
-## Available Scripts
+Вы собираете панель управления в редакторе [CrabDashbord](https://github.com/phazz1980/CrabDashbord), а приложение превращает её в прошивку (`.ino`) и блок FLProg (`.ubi`). Прошивка сама отдаёт веб-страницу с этой панелью, и открыть её можно с телефона или компьютера по адресу устройства в локальной сети.
 
-In the project directory, you can run:
+**Демо:** https://phazz1980.github.io/FlprogWebUI/
 
-### `npm start`
+## Возможности
 
-Runs the app in the development mode.\
-Open [http://localhost:3000](http://localhost:3000) to view it in the browser.
+- Визуальный редактор панели: страницы, карточки, виджеты (лампы, кнопки, переключатели, слайдеры, уставки, графики, датчики, Wi-Fi и т.д.) и теги.
+- **Generate Code** — генерация скетча `.ino` по текущей панели с просмотром и копированием.
+- **Получить блок (.ubi)** — конвертация скетча в блок FLProg, который подключается в проект без правки кода вручную.
+- Встроенная веб-страница на устройстве (`CrabDashbord`), работающая без интернета.
 
-The page will reload if you make edits.\
-You will also see any lint errors in the console.
+## Как это работает
 
-### `npm test`
+Прошивка поднимает HTTP-сервер (библиотека `Flprog_Ethernet`) и отдаёт четыре ресурса:
 
-Launches the test runner in the interactive watch mode.\
-See the section about [running tests](https://facebook.github.io/create-react-app/docs/running-tests) for more information.
+| Адрес | Что отдаёт |
+|-------|------------|
+| `/` | Веб-интерфейс панели |
+| `/config` | JSON панели: страницы, карточки, виджеты и теги |
+| `/state` | Текущие значения тегов (для чтения) |
+| `/set?var=<имя>&value=<значение>` | Запись значения в тег, доступный на запись |
 
-### `npm run build`
+Кириллица в JSON экранируется в `\uXXXX`, поэтому подписи не искажаются при переносе через FLProg и Arduino IDE. Веб-страница хранится во Flash-памяти (`PROGMEM`), что важно для ESP8266 с 80 КБ RAM.
 
-Builds the app for production to the `build` folder.\
-It correctly bundles React in production mode and optimizes the build for the best performance.
+Для тега, доступного на запись, генерируются пара переменных `<имя>_out` (выход в устройство) и `<имя>_in` (значение с устройства). Для тега только для чтения — одна переменная `<имя>`. Тег, который используется только входными виджетами (переключатель, слайдер и т.п.) и не доступен на запись, в прошивку не попадает.
 
-The build is minified and the filenames include the hashes.\
-Your app is ready to be deployed!
+## Быстрый старт
 
-See the section about [deployment](https://facebook.github.io/create-react-app/docs/deployment) for more information.
+Требуется Node.js 20+ и git.
 
-### `npm run eject`
+```bash
+git clone --recurse-submodules https://github.com/phazz1980/FlprogWebUI.git
+cd FlprogWebUI
+npm install
+npm start
+```
 
-**Note: this is a one-way operation. Once you `eject`, you can’t go back!**
+Если репозиторий уже клонирован без подмодуля:
 
-If you aren’t satisfied with the build tool and configuration choices, you can `eject` at any time. This command will remove the single build dependency from your project.
+```bash
+git submodule update --init
+```
 
-Instead, it will copy all the configuration files and the transitive dependencies (webpack, Babel, ESLint, etc) right into your project so you have full control over them. All of the commands except `eject` will still work, but they will point to the copied scripts so you can tweak them. At this point you’re on your own.
+После `npm start` приложение откроется на http://localhost:3000/Flprog-Web-UI-Generator.
 
-You don’t have to ever use `eject`. The curated feature set is suitable for small and middle deployments, and you shouldn’t feel obligated to use this feature. However we understand that this tool wouldn’t be useful if you couldn’t customize it when you are ready for it.
+`npm start` и `npm run build` сами копируют парсер (`Parser/` → `public/Parser/`) и собирают веб-интерфейс для прошивки (`public/crablogic/src/` → `src/webuiHtml.ts`).
 
-## Learn More
+### Скрипты
 
-You can learn more in the [Create React App documentation](https://facebook.github.io/create-react-app/docs/getting-started).
+| Команда | Действие |
+|---------|----------|
+| `npm start` | Режим разработки |
+| `npm run build` | Продакшн-сборка в `build/` |
+| `npm test` | Тесты генератора |
 
-To learn React, check out the [React documentation](https://reactjs.org/).
+## Порядок работы
+
+1. Откройте приложение и соберите панель в редакторе.
+2. Нажмите **Generate Code** и проверьте `.ino`.
+3. Нажмите **Получить блок (.ubi)** и импортируйте блок в FLProg.
+4. Соберите проект в FLProg и загрузите на плату.
+5. Откройте IP-адрес устройства в браузере.
+
+Пример прошивки и блока: [ESP32_WebUI_(Code_-_Basic).ubi](ESP32_WebUI_%28Code_-_Basic%29.ubi).
+
+## Структура проекта
+
+```
+src/                    Приложение (React + TypeScript)
+  App.tsx               Редактор, кнопки генерации
+  generator.ts          Генерация .ino и кодировка .ubi
+  crab.ts               Соответствие тегов переменным прошивки
+  webuiHtml.ts          Веб-интерфейс для прошивки (генерируется)
+public/crablogic/       Редактор CrabDashbord (git-подмодуль)
+Parser/                 Парсер .ino -> .ubi
+Flprog_Ethernet/        Библиотека сервера для прошивки
+scripts/                Копирование парсера и сборка веб-интерфейса
+```
+
+## Поддерживаемые платы
+
+Библиотека `Flprog_Ethernet` работает на ESP8266 и ESP32, а также на Atmega328, Mega2560, STM32 и RP2040 (см. [Flprog_Ethernet/README.md](Flprog_Ethernet/README.md)). Генератор проверялся на сборку для ESP8266 (LOLIN(WEMOS) D1 R2 & mini) и ESP32.
+
+## Известные ограничения
+
+- Редактор на GitHub Pages — статическая версия: без прошивки и без доступа к устройствам в вашей сети.
+- Тег, записываемый с виджета, получает значение с устройства только после того, как прошивка его применила; на время записи входящие значения по этому тегу игнорируются (по умолчанию 1500 мс).
+
+## Связанные проекты
+
+- [CrabDashbord](https://github.com/phazz1980/CrabDashbord) — редактор панели и виджеты.
+- [Flprog_Ethernet](Flprog_Ethernet/README.md) — библиотека Ethernet для FLProg.
+
+## Лицензия
+
+Лицензия не указана.
