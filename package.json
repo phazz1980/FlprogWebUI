@@ -29,6 +29,8 @@
     "prebuild": "npm run prepare:parser && npm run prepare:webui",
     "start": "react-scripts start",
     "build": "react-scripts build",
+    "build:portable": "node scripts/build-portable.mjs",
+    "version:set": "node scripts/set-version.mjs",
     "test": "react-scripts test",
     "eject": "react-scripts eject"
   },

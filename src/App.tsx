@@ -1,23 +1,104 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useEditorStore } from './store';
 import { encodeUtf16LeWithBom, generateArduinoCode } from './generator';
 import { Panel } from './crab';
+import { buildAssembledPreviewHtml } from './assembledPreview';
+import { APP_VERSION } from './version';
 import './App.css';
 
 /** Подключаемый редактор CrabDashbord (папка public/crablogic, git-подмодуль). */
 const EDITOR_URL = `${process.env.PUBLIC_URL || ''}/crablogic/index.html?adapter=none`;
 
+function createCodeIcon(doc: Document): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = doc.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '15');
+  svg.setAttribute('height', '15');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  ['M16 18l6-6-6-6', 'M8 6l-6 6 6 6'].forEach((d) => {
+    const p = doc.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  });
+  return svg;
+}
+
 function App() {
   const { panel, setPanel } = useEditorStore();
 
   const [showCode, setShowCode] = useState(false);
+  const [nativeToolbarMounted, setNativeToolbarMounted] = useState(false);
   const [copyToastVisible, setCopyToastVisible] = useState(false);
   const [editorMissing, setEditorMissing] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<any>(null);
+  const previewBlobUrlRef = useRef<string | null>(null);
 
-  // Встраиваем редактор CrabDashbord
+  /** Свежая панель прямо из редактора (на случай, если последнее сообщение ещё не дошло). */
+  const currentPanel = useCallback((): Panel | null => {
+    try {
+      const api = (hostRef.current?.iframe?.contentWindow as any)?.CrabDash;
+      const fresh = api?.getPanel?.();
+      if (fresh) return fresh as Panel;
+    } catch {
+      // другой origin или редактор ещё не загружен
+    }
+    return useEditorStore.getState().panel;
+  }, []);
+
+  const openBlobPreviewTab = useCallback((html: string) => {
+    const targetWin = hostRef.current?.iframe?.contentWindow || window;
+    const targetDoc = targetWin.document || document;
+    if (previewBlobUrlRef.current) {
+      URL.revokeObjectURL(previewBlobUrlRef.current);
+      previewBlobUrlRef.current = null;
+    }
+    const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+    previewBlobUrlRef.current = url;
+    const popup = targetWin.open(url, '_blank');
+    if (!popup) {
+      const a = targetDoc.createElement('a');
+      a.href = url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      targetDoc.body.appendChild(a);
+      a.click();
+      targetDoc.body.removeChild(a);
+    }
+  }, []);
+
+  const openExternalPreview = useCallback(() => {
+    const html = buildAssembledPreviewHtml(currentPanel() ?? useEditorStore.getState().panel);
+    const tauriInvoke =
+      (window as any).__TAURI__?.core?.invoke ?? (window as any).__TAURI_INTERNALS__?.invoke;
+
+    if (typeof tauriInvoke === 'function') {
+      void Promise.resolve(tauriInvoke('open_preview_in_browser', { html })).catch((err) => {
+        console.error('Failed to open preview in external browser via Tauri', err);
+        openBlobPreviewTab(html);
+      });
+      return;
+    }
+
+    openBlobPreviewTab(html);
+  }, [currentPanel, openBlobPreviewTab]);
+
+  useEffect(() => {
+    return () => {
+      if (previewBlobUrlRef.current) {
+        URL.revokeObjectURL(previewBlobUrlRef.current);
+        previewBlobUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  // Встраиваем редактор CrabDashbord и подключаем кнопку генерации кода + внешний предпросмотр
   useEffect(() => {
     const api = (window as any).CrabDashHost;
     const container = containerRef.current;
@@ -33,11 +114,96 @@ function App() {
       onChange: (p: Panel) => setPanel(p),
     });
     hostRef.current = host;
+
+    const iframe: HTMLIFrameElement = host.iframe;
+    let disposed = false;
+
+    const bindFlprogControls = () => {
+      if (disposed) return;
+      let doc: Document | null = null;
+      try {
+        doc = iframe.contentDocument;
+      } catch {
+        setNativeToolbarMounted(false);
+        return;
+      }
+      if (!doc || !doc.head || !doc.body) {
+        setNativeToolbarMounted(false);
+        return;
+      }
+
+      // Перенаправляем #bPreview на открытие собранного интерфейса во внешнем браузере
+      const nativePreviewBtn = doc.getElementById('bPreview');
+      if (nativePreviewBtn && !nativePreviewBtn.dataset.flprogBound) {
+        nativePreviewBtn.dataset.flprogBound = '1';
+        nativePreviewBtn.title = 'Открыть собранный веб-интерфейс во внешнем браузере';
+        nativePreviewBtn.addEventListener(
+          'click',
+          (e) => {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            openExternalPreview();
+          },
+          true,
+        );
+      }
+
+      // Встраиваем нативную кнопку «Код (.ino / .ubi)» в штатный слот .ed-tab-actions CrabDashbord
+      const tabActions = doc.getElementById('tabActions');
+      if (!tabActions) {
+        setNativeToolbarMounted(false);
+        return;
+      }
+
+      if (!doc.getElementById('flprogCodeStyle')) {
+        const styleEl = doc.createElement('style');
+        styleEl.id = 'flprogCodeStyle';
+        styleEl.textContent = `
+          .flprog-code-btn {
+            display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px;
+            border-radius: 7px; border: 1px solid var(--e-accent); background: var(--e-accent);
+            color: #ffffff; font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
+            transition: background-color .12s, border-color .12s;
+          }
+          .flprog-code-btn:hover { background: #1e40af; border-color: #1e40af; }
+        `;
+        doc.head.appendChild(styleEl);
+      }
+
+      if (!doc.getElementById('flprogCodeBtn')) {
+        const codeBtn = doc.createElement('button');
+        codeBtn.type = 'button';
+        codeBtn.id = 'flprogCodeBtn';
+        codeBtn.className = 'flprog-code-btn';
+        codeBtn.title = 'Сгенерировать скетч .ino или блок FLProg .ubi по текущей панели';
+        codeBtn.appendChild(createCodeIcon(doc));
+        codeBtn.appendChild(doc.createTextNode('Код (.ino / .ubi)'));
+        codeBtn.addEventListener('click', () => setShowCode(true));
+
+        const toggleRight = doc.getElementById('bToggleRight');
+        if (toggleRight && toggleRight.parentElement === tabActions) {
+          tabActions.insertBefore(codeBtn, toggleRight);
+        } else {
+          tabActions.appendChild(codeBtn);
+        }
+      }
+
+      setNativeToolbarMounted(true);
+    };
+
+    iframe.addEventListener('load', bindFlprogControls);
+    if (iframe.contentDocument?.readyState === 'complete') {
+      bindFlprogControls();
+    }
+
     return () => {
+      disposed = true;
+      iframe.removeEventListener('load', bindFlprogControls);
       host.destroy();
       hostRef.current = null;
+      setNativeToolbarMounted(false);
     };
-  }, [setPanel]);
+  }, [setPanel, openExternalPreview]);
 
   const fallbackCopy = (text: string) => {
     const ta = document.createElement('textarea');
@@ -66,18 +232,6 @@ function App() {
     const hh = String(now.getHours()).padStart(2, '0');
     const mi = String(now.getMinutes()).padStart(2, '0');
     return `${yy}${mm}${dd}_${hh}${mi}`;
-  };
-
-  /** Свежая панель прямо из редактора (на случай, если последнее сообщение ещё не дошло). */
-  const currentPanel = (): Panel | null => {
-    try {
-      const api = (hostRef.current?.iframe?.contentWindow as any)?.CrabDash;
-      const fresh = api?.getPanel?.();
-      if (fresh) return fresh as Panel;
-    } catch {
-      // другой origin или редактор ещё не загружен
-    }
-    return useEditorStore.getState().panel;
   };
 
   const handleGenerateCode = () => {
@@ -142,20 +296,26 @@ function App() {
     }
   };
 
-  const code = useMemo(() => (showCode ? generateArduinoCode(currentPanel()) : ''), [showCode, panel]); // eslint-disable-line react-hooks/exhaustive-deps
+  const code = useMemo(() => {
+    if (!showCode) return '';
+    return generateArduinoCode(currentPanel() ?? panel);
+  }, [showCode, panel, currentPanel]);
 
   return (
     <div className="App app-root">
       <div className="canvas-container editor-pane">
-        <div className="editor-toolbar">
-          <button
-            type="button"
-            className="generate-code-btn"
-            onClick={() => setShowCode(true)}
-          >
-            Generate Code
-          </button>
-        </div>
+        {!nativeToolbarMounted && (
+          <div className="editor-toolbar">
+            <button
+              type="button"
+              className="generate-code-btn"
+              onClick={() => setShowCode(true)}
+              title="Сгенерировать скетч .ino или блок FLProg .ubi"
+            >
+              Код (.ino / .ubi)
+            </button>
+          </div>
+        )}
         <div className="editor-frame" ref={containerRef}>
           {editorMissing && (
             <div className="editor-missing">
@@ -168,43 +328,48 @@ function App() {
       </div>
 
       {showCode && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.8)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000 }}>
-          <div style={{ backgroundColor: 'white', width: '80%', height: '80%', borderRadius: '8px', display: 'flex', flexDirection: 'column', padding: '20px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '10px' }}>
-              <h3>Code Preview</h3>
-              <button onClick={() => setShowCode(false)}>Close</button>
+        <div className="code-modal-backdrop" role="dialog" aria-label="Код прошивки">
+          <div className="code-modal">
+            <div className="code-modal-head">
+              <h3>Код прошивки (.ino / .ubi) · v{APP_VERSION}</h3>
+              <button type="button" className="code-modal-close" onClick={() => setShowCode(false)}>
+                Закрыть
+              </button>
             </div>
-            <textarea readOnly value={code} style={{ flex: 1, fontFamily: 'monospace' }} />
-            <div style={{ marginTop: '10px', display: 'flex', gap: '10px' }}>
-              <button onClick={handleGenerateCode} style={{ padding: '10px', backgroundColor: '#3b82f6', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>Download .ino</button>
-              <button
-                onClick={handleGenerateUbiBlock}
-                style={{ padding: '10px', backgroundColor: '#f59e0b', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}
-              >
+            <textarea readOnly value={code} className="code-modal-textarea" />
+            <div className="code-modal-actions">
+              <button type="button" onClick={handleGenerateCode} className="code-btn code-btn-ino">
+                Скачать .ino
+              </button>
+              <button type="button" onClick={handleGenerateUbiBlock} className="code-btn code-btn-ubi">
                 Получить блок (.ubi)
               </button>
               <button
+                type="button"
                 onClick={() => {
                   if (navigator.clipboard?.writeText) {
-                    navigator.clipboard.writeText(code).then(() => {
-                      setCopyToastVisible(true);
-                      window.setTimeout(() => setCopyToastVisible(false), 2000);
-                    }).catch(() => {
-                      fallbackCopy(code);
-                    });
+                    navigator.clipboard
+                      .writeText(code)
+                      .then(() => {
+                        setCopyToastVisible(true);
+                        window.setTimeout(() => setCopyToastVisible(false), 2000);
+                      })
+                      .catch(() => {
+                        fallbackCopy(code);
+                      });
                   } else {
                     fallbackCopy(code);
                   }
                 }}
-                style={{ padding: '10px', backgroundColor: '#10b981', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}
+                className="code-btn code-btn-copy"
               >
-                Copy
+                Копировать
               </button>
             </div>
           </div>
         </div>
       )}
-      {copyToastVisible && <div className="toast toast-success">Code copied to clipboard</div>}
+      {copyToastVisible && <div className="toast toast-success">Код скопирован в буфер обмена</div>}
     </div>
   );
 }
