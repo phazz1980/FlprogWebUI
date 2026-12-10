@@ -76,6 +76,32 @@ export function buildAssembledPreviewHtml(panel: Panel | null | undefined): stri
     } catch (_) {}
     return origFetch ? origFetch(input, init) : Promise.reject(new Error('Offline preview'));
   };
+
+  if (typeof BroadcastChannel === 'function') {
+    var ch = new BroadcastChannel('flprog-webui-preview');
+    ch.onmessage = function (ev) {
+      if (ev && ev.data && ev.data.type === 'preview-html' && typeof ev.data.html === 'string') {
+        ch.close();
+        document.open();
+        document.write(ev.data.html);
+        document.close();
+      }
+    };
+  }
+
+  if (location.protocol === 'http:' && location.hostname === '127.0.0.1' && origFetch) {
+    var knownVer = null;
+    setInterval(function () {
+      origFetch('/__preview_ver', { cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.text() : null; })
+        .then(function (v) {
+          if (v == null) return;
+          if (knownVer === null) { knownVer = v; return; }
+          if (v !== knownVer) location.reload();
+        })
+        .catch(function () {});
+    }, 700);
+  }
 })();
 </script>`;
 

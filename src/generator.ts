@@ -29,7 +29,12 @@ export const generateArduinoCode = (panel: Panel | null | undefined): string => 
   });
   const tagMapJson = escapeJsonNonAscii(JSON.stringify(tagMap));
 
-  const soundVar = vars.find((v) => v.ident === 'sound_enabled');
+  const soundVar =
+    (panel?.soundTag ? vars.find((v) => v.tag.name === panel.soundTag) : undefined) ??
+    vars.find((v) => v.ident === 'sound_enabled');
+  const notifyVar =
+    (panel?.notifyTag ? vars.find((v) => v.tag.name === panel.notifyTag) : undefined) ??
+    vars.find((v) => v.ident === 'ui_message');
 
   const globalVars = vars
     .map((v) =>
@@ -74,7 +79,9 @@ export const generateArduinoCode = (panel: Panel | null | undefined): string => 
   if (!soundVar) {
     addState('sound_enabled', `server->print(sound_enabled ? "true" : "false");`);
   }
-  addState('ui_message', `printJsonStr(server, ui_message);`);
+  if (!notifyVar) {
+    addState('ui_message', `printJsonStr(server, ui_message);`);
+  }
 
   const stateEntries = stateStatements
     .map((s, i) => {
@@ -111,8 +118,7 @@ ${WEBUI_HTML}
 )rawliteral";
 
 ${globalVars}
-${soundVar ? '' : 'bool sound_enabled; // in\n'}
-String ui_message; // in
+${soundVar ? '' : 'bool sound_enabled; // in\n'}${notifyVar ? '' : 'String ui_message; // in\n'}
 
 void setup() {
   Serial.begin(115200);

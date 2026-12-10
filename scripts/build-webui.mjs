@@ -36,6 +36,8 @@ body.dark{background:#1c2024}
 #bar.ok{background:#2f9e5b}
 #bar.err{background:#d13b3b}
 #msg{padding:24px;font:14px system-ui,sans-serif}
+#toast{position:fixed;right:16px;bottom:44px;padding:14px 20px;min-width:220px;max-width:min(420px,90vw);border-radius:10px;background:#0f172a;color:#ffffff;border:2px solid #f59e0b;font:600 16px/1.4 system-ui,sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.45);z-index:50;opacity:0;pointer-events:none;transition:opacity .2s}
+#toast.show{opacity:1}
 `;
 
   const bootJs = `
@@ -59,7 +61,67 @@ document.addEventListener('DOMContentLoaded', function () {
     var model = CL.migrate(json);
     if (model.theme === 'dark') document.body.classList.add('dark');
     if (model.title) document.title = model.title;
-    var panel = new CL.Panel(document.getElementById('panel'), model, { showHeader: true });
+    var panel = new CL.Panel(document.getElementById('panel'), model, { showHeader: true, writeHoldMs: 500 });
+    var soundKey = model.soundTag || 'sound_enabled';
+    var notifyKey = model.notifyTag || 'ui_message';
+    var soundLoop = 0;
+    var prevNotify = '';
+    var audioCtx = null;
+    var toastEl = document.createElement('div');
+    toastEl.id = 'toast';
+    document.body.appendChild(toastEl);
+    var toastTimer = 0;
+
+    function showToast(txt) {
+      toastEl.textContent = txt;
+      toastEl.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 4000);
+    }
+
+    function unlockAudio() {
+      try {
+        var Ctor = window.AudioContext || window.webkitAudioContext;
+        if (!Ctor) return;
+        if (!audioCtx) audioCtx = new Ctor();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+      } catch (_) {}
+    }
+    ['pointerdown', 'keydown'].forEach(function (ev) {
+      document.addEventListener(ev, unlockAudio, { once: true, passive: true });
+    });
+
+    function playBeep() {
+      try {
+        var Ctor = window.AudioContext || window.webkitAudioContext;
+        if (!Ctor) return;
+        if (!audioCtx) audioCtx = new Ctor();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        var osc = audioCtx.createOscillator();
+        var gain = audioCtx.createGain();
+        var now = audioCtx.currentTime;
+        osc.type = 'sine';
+        osc.frequency.value = 880;
+        gain.gain.setValueAtTime(0.25, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.36);
+      } catch (_) {}
+    }
+
+    function startBeepLoop() {
+      if (soundLoop) return;
+      playBeep();
+      soundLoop = setInterval(playBeep, 1200);
+    }
+
+    function stopBeepLoop() {
+      if (!soundLoop) return;
+      clearInterval(soundLoop);
+      soundLoop = 0;
+    }
 
     panel.onWrite(function (d) {
       var ident = revMap[d.tag] || d.tag;
@@ -86,9 +148,19 @@ document.addEventListener('DOMContentLoaded', function () {
             mapped[tagMap[k] || k] = st[k];
           });
           panel.update(mapped);
+          if (Object.prototype.hasOwnProperty.call(mapped, soundKey)) {
+            if (mapped[soundKey]) startBeepLoop();
+            else stopBeepLoop();
+          }
+          if (Object.prototype.hasOwnProperty.call(mapped, notifyKey)) {
+            var nVal = mapped[notifyKey] == null ? '' : String(mapped[notifyKey]);
+            if (nVal && nVal !== prevNotify) showToast(nVal);
+            prevNotify = nVal;
+          }
           say('На связи', 'ok');
         })
         .catch(function () {
+          stopBeepLoop();
           say('Нет связи', 'err');
         })
         .then(function () { busy = false; });

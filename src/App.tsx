@@ -39,6 +39,7 @@ function App() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<any>(null);
   const previewBlobUrlRef = useRef<string | null>(null);
+  const previewOpenedRef = useRef(false);
 
   /** Свежая панель прямо из редактора (на случай, если последнее сообщение ещё не дошло). */
   const currentPanel = useCallback((): Panel | null => {
@@ -74,6 +75,7 @@ function App() {
   }, []);
 
   const openExternalPreview = useCallback(() => {
+    previewOpenedRef.current = true;
     const html = buildAssembledPreviewHtml(currentPanel() ?? useEditorStore.getState().panel);
     const tauriInvoke =
       (window as any).__TAURI__?.core?.invoke ?? (window as any).__TAURI_INTERNALS__?.invoke;
@@ -88,6 +90,23 @@ function App() {
 
     openBlobPreviewTab(html);
   }, [currentPanel, openBlobPreviewTab]);
+
+  useEffect(() => {
+    if (!previewOpenedRef.current) return;
+    const timer = window.setTimeout(() => {
+      const html = buildAssembledPreviewHtml(currentPanel() ?? panel);
+      const tauriInvoke =
+        (window as any).__TAURI__?.core?.invoke ?? (window as any).__TAURI_INTERNALS__?.invoke;
+      if (typeof tauriInvoke === 'function') {
+        void Promise.resolve(tauriInvoke('update_preview_html', { html })).catch(() => {});
+      } else if (typeof BroadcastChannel === 'function') {
+        const ch = new BroadcastChannel('flprog-webui-preview');
+        ch.postMessage({ type: 'preview-html', html });
+        ch.close();
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [panel, currentPanel]);
 
   useEffect(() => {
     return () => {
@@ -234,20 +253,48 @@ function App() {
     return `${yy}${mm}${dd}_${hh}${mi}`;
   };
 
-  const handleGenerateCode = () => {
-    const stamp = getCreationStamp();
-    const baseName = `Flprog_WebUI_${stamp}`;
-    const code = generateArduinoCode(currentPanel());
-    const blob = new Blob([code], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${baseName}.ino`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const saveGeneratedFile = useCallback(
+    async (filename: string, data: string | Uint8Array, mimeType: string) => {
+      const tauriInvoke =
+        (window as any).__TAURI__?.core?.invoke ?? (window as any).__TAURI_INTERNALS__?.invoke;
+
+      if (typeof tauriInvoke === 'function') {
+        const bytes =
+          typeof data === 'string' ? Array.from(new TextEncoder().encode(data)) : Array.from(data);
+        await tauriInvoke('save_file', { filename, bytes });
+        return;
+      }
+
+      const blobPart: BlobPart =
+        typeof data === 'string'
+          ? data
+          : (data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer);
+      const blob = new Blob([blobPart], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    },
+    [],
+  );
+
+  const handleGenerateCode = async () => {
+    try {
+      const stamp = getCreationStamp();
+      const baseName = `Flprog_WebUI_${stamp}`;
+      const code = generateArduinoCode(currentPanel());
+      await saveGeneratedFile(`${baseName}.ino`, code, 'text/plain;charset=utf-8');
+    } catch (error: any) {
+      console.error('INO save error', error);
+      alert(`Не удалось сохранить файл .ino: ${error?.message || 'unknown error'}`);
+    }
   };
 
-  const handleGenerateUbiBlock = () => {
+  const handleGenerateUbiBlock = async () => {
     const parserApi = window as any;
     if (
       typeof parserApi.parseArduinoCode !== 'function' ||
@@ -283,13 +330,7 @@ function App() {
       );
 
       const bytes = encodeUtf16LeWithBom(xml);
-      const blob = new Blob([bytes], { type: 'application/xml' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${blockName}.ubi`;
-      a.click();
-      URL.revokeObjectURL(url);
+      await saveGeneratedFile(`${blockName}.ubi`, bytes, 'application/xml');
     } catch (error: any) {
       console.error('UBI generation error', error);
       alert(`Не удалось сформировать блок .ubi: ${error?.message || 'unknown error'}`);

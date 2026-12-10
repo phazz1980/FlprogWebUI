@@ -15,6 +15,8 @@ export interface Panel {
   title?: string;
   tags: PanelTag[];
   widgets: any[];
+  soundTag?: string;
+  notifyTag?: string;
   [key: string]: any;
 }
 
@@ -95,7 +97,8 @@ export const tagVars = (panel: Panel | null | undefined): TagVar[] => {
   tags.forEach((tag) => {
     if (!tag || typeof tag.name !== 'string' || !tag.name) return;
     const writable = !!tag.writable;
-    if (!writable && isDeadInputTag(panel as Panel, tag.name)) return;
+    const isSystemTag = tag.name === panel?.soundTag || tag.name === panel?.notifyTag;
+    if (!writable && !isSystemTag && isDeadInputTag(panel as Panel, tag.name)) return;
     const base = sanitizeIdent(tag.name);
     const free = (id: string) =>
       !used.has(id) && (!writable || (!used.has(`${id}_out`) && !used.has(`${id}_in`)));
