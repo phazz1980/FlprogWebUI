@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useEditorStore } from './store';
-import { encodeUtf16LeWithBom, generateArduinoCode } from './generator';
+import { encodeUtf16LeWithBom, generateArduinoCode, generateUbiDescription } from './generator';
 import { Panel } from './crab';
 import { buildAssembledPreviewHtml } from './assembledPreview';
 import { APP_VERSION } from './version';
@@ -308,14 +308,16 @@ function App() {
     try {
       const stamp = getCreationStamp();
       const blockName = `Flprog_WebUI_${stamp}`;
-      const inoCode = generateArduinoCode(currentPanel());
+      const panelSnapshot = currentPanel();
+      const inoCode = generateArduinoCode(panelSnapshot);
+      const description = generateUbiDescription(panelSnapshot);
       const parsed = parserApi.parseArduinoCode(inoCode);
       const setupCode = parserApi.extractFunctionBody(inoCode, 'setup');
       const loopCode = parserApi.extractFunctionBody(inoCode, 'loop');
 
       const xml = parserApi.createUbiXmlSixx(
         blockName,
-        '',
+        description,
         parsed.variables || {},
         parsed.functions || {},
         parsed.global_includes || [],

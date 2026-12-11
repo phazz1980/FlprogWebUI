@@ -454,7 +454,7 @@ function parseGlobalSection(globalSection, functions) {
     const isStatic = /^\s*static\b/.test(stmt);
 
     const primitiveMatch = stmtNoQual.match(PRIMITIVE_TYPE_REGEX);
-    if (primitiveMatch) {
+    if (primitiveMatch && !/\[|\bPROGMEM\b/.test(primitiveMatch[2])) {
       const varType = normalizeType(primitiveMatch[1]);
       const decls = primitiveMatch[2].trim();
       if (isStatic) {

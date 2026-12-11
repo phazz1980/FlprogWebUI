@@ -1,5 +1,5 @@
 import { Panel, TagVar, tagVars } from './crab';
-import { WEBUI_HTML } from './webuiHtml';
+import { WEBUI_HTML_GZ, WEBUI_HTML_GZ_LEN } from './webuiHtml';
 
 const escapeCppString = (value: string): string =>
   (value ?? '')
@@ -19,15 +19,15 @@ const escapeJsonNonAscii = (json: string): string =>
  */
 export const generateArduinoCode = (panel: Panel | null | undefined): string => {
   const vars: TagVar[] = tagVars(panel);
-  const rawConfigJson = escapeJsonNonAscii(JSON.stringify(panel ?? { version: 1, tags: [], widgets: [] }));
-  const configJson = rawConfigJson.includes(')rawliteral')
-    ? rawConfigJson.replace(/\)rawliteral/g, '\\u0029rawliteral')
-    : rawConfigJson;
   const tagMap: Record<string, string> = {};
   vars.forEach((v) => {
     tagMap[v.ident] = v.tag.name;
   });
-  const tagMapJson = escapeJsonNonAscii(JSON.stringify(tagMap));
+  const basePanel = panel ?? { version: 1, tags: [], widgets: [] };
+  const rawConfigJson = escapeJsonNonAscii(JSON.stringify({ ...basePanel, __tagMap: tagMap }));
+  const configJson = rawConfigJson.includes(')rawliteral')
+    ? rawConfigJson.replace(/\)rawliteral/g, '\\u0029rawliteral')
+    : rawConfigJson;
 
   const soundVar =
     (panel?.soundTag ? vars.find((v) => v.tag.name === panel.soundTag) : undefined) ??
@@ -38,14 +38,16 @@ export const generateArduinoCode = (panel: Panel | null | undefined): string => 
 
   const globalVars = vars
     .map((v) =>
-      v.writable
-        ? `${v.ctype} ${v.ident}_out; // out\n${v.ctype} ${v.ident}_in; // in`
-        : `${v.ctype} ${v.ident}; // in`,
+      v.outputOnly
+        ? `${v.ctype} ${v.ident}; // out`
+        : v.writable
+          ? `${v.ctype} ${v.ident}_out; // out\n${v.ctype} ${v.ident}_in; // in`
+          : `${v.ctype} ${v.ident}; // in`,
     )
     .join('\n');
 
   const assignFor = (v: TagVar): string => {
-    const target = v.writable ? `${v.ident}_out` : v.ident;
+    const target = v.writable && !v.outputOnly ? `${v.ident}_out` : v.ident;
     if (v.ctype === 'int') return `${target} = varVal.toInt();`;
     if (v.ctype === 'float') return `${target} = varVal.toFloat();`;
     if (v.ctype === 'bool') return `${target} = (varVal == "1" || varVal.equalsIgnoreCase("true"));`;
@@ -65,7 +67,7 @@ export const generateArduinoCode = (panel: Panel | null | undefined): string => 
   const stateStatements: string[] = [];
   const addState = (key: string, body: string) => stateStatements.push(`${key}\u0000${body}`);
   vars.forEach((v) => {
-    const src = v.writable ? `${v.ident}_in` : v.ident;
+    const src = v.writable && !v.outputOnly ? `${v.ident}_in` : v.ident;
     if (v.ctype === 'bool') {
       addState(v.ident, `server->print(${src} ? "true" : "false");`);
     } else if (v.ctype === 'int') {
@@ -91,7 +93,7 @@ export const generateArduinoCode = (panel: Panel | null | undefined): string => 
     })
     .join('\n');
 
-  const loopSound = soundVar && soundVar.writable ? '  sound_enabled_in = sound_enabled_out;\n' : '';
+  const loopSound = soundVar && soundVar.writable && !soundVar.outputOnly ? '  sound_enabled_in = sound_enabled_out;\n' : '';
 
   return `/* @once */
 #include "flprogWebServer.h"
@@ -112,10 +114,7 @@ R"rawliteral(
 ${configJson}
 )rawliteral";
 
-const char index_html[] PROGMEM =
-R"rawliteral(
-${WEBUI_HTML}
-)rawliteral";
+const char index_html_gz[] PROGMEM = "${WEBUI_HTML_GZ}";
 
 ${globalVars}
 ${soundVar ? '' : 'bool sound_enabled; // in\n'}${notifyVar ? '' : 'String ui_message; // in\n'}
@@ -134,46 +133,51 @@ void setup() {
 
 void loop() {
   WebServer.pool();
+  for (uint8_t _wsLoop = 0; _wsLoop < 48 && WebServer.getStatus() != FLPROG_READY_STATUS; _wsLoop++) {
+    WebServer.pool();
+  }
 
 ${loopSound}
 }
 
 void handleRoot(FLProgWebServer *server) {
+  const size_t len = ${WEBUI_HTML_GZ_LEN};
   server->print(
     "HTTP/1.1 200 OK\\r\\n"
     "Content-Type: text/html; charset=utf-8\\r\\n"
-    "Connection: close\\r\\n"
-    "\\r\\n"
+    "Content-Encoding: gzip\\r\\n"
+    "Content-Length: "
   );
-  const size_t len = sizeof(index_html) - 1;
-  uint8_t buf[512];
+  server->print(len);
+  server->print("\\r\\nConnection: close\\r\\n\\r\\n");
+  uint8_t buf[1024];
   for (size_t i = 0; i < len; i += sizeof(buf)) {
     size_t chunk = len - i;
     if (chunk > sizeof(buf)) chunk = sizeof(buf);
-    memcpy_P(buf, index_html + i, chunk);
+    memcpy_P(buf, index_html_gz + i, chunk);
     server->write(buf, chunk);
-    delay(2);
+    delay(1);
   }
-  server->print("<script>window.__TAG_MAP__=");
-  server->print("${escapeCppString(tagMapJson)}");
-  server->print(";</script>");
   delay(10);
 }
 
 void handleConfig(FLProgWebServer *server) {
+  const size_t len = sizeof(config_json) - 1;
   server->print("HTTP/1.1 200 OK\\r\\n");
   server->print("Access-Control-Allow-Origin: *\\r\\n");
   server->print("Content-Type: application/json; charset=utf-8\\r\\n");
-  server->print("Connection: close\\r\\n\\r\\n");
-  const size_t len = sizeof(config_json) - 1;
-  uint8_t buf[512];
+  server->print("Content-Length: ");
+  server->print(len);
+  server->print("\\r\\nConnection: close\\r\\n\\r\\n");
+  uint8_t buf[1024];
   for (size_t i = 0; i < len; i += sizeof(buf)) {
     size_t chunk = len - i;
     if (chunk > sizeof(buf)) chunk = sizeof(buf);
     memcpy_P(buf, config_json + i, chunk);
     server->write(buf, chunk);
-    delay(2);
+    delay(1);
   }
+  delay(10);
 }
 
 void handleSetVar(FLProgWebServer *server) {
@@ -197,16 +201,19 @@ ${setHandlers}
 }
 
 void printJsonStr(FLProgWebServer *server, String s) {
-  server->print("\\"");
+  String out;
+  out.reserve(s.length() + 4);
+  out += '"';
   for (size_t i = 0; i < s.length(); i++) {
     char c = s[i];
-    if (c == '"' || c == '\\\\') { server->print('\\\\'); server->print(c); }
-    else if (c == '\\n') { server->print("\\\\n"); }
-    else if (c == '\\r') { server->print("\\\\r"); }
-    else if (c == '\\t') { server->print("\\\\t"); }
-    else if ((unsigned char)c >= 0x20) { server->print(c); }
+    if (c == '"' || c == '\\\\') { out += '\\\\'; out += c; }
+    else if (c == '\\n') { out += "\\\\n"; }
+    else if (c == '\\r') { out += "\\\\r"; }
+    else if (c == '\\t') { out += "\\\\t"; }
+    else if ((unsigned char)c >= 0x20) { out += c; }
   }
-  server->print("\\"");
+  out += '"';
+  server->print(out);
 }
 
 void handleState(FLProgWebServer *server) {
@@ -242,6 +249,31 @@ void handle404(FLProgWebServer *server) {
   );
 }
 `;
+};
+
+const findWidgetLabel = (panel: Panel | null | undefined, tagName: string): string => {
+  const widgets = Array.isArray(panel?.widgets) ? panel!.widgets : [];
+  const labels: string[] = [];
+  for (const w of widgets) {
+    const bind = (w && w.bind) || {};
+    if (!Object.values(bind).includes(tagName)) continue;
+    const raw = w?.props?.label ?? w?.props?.text;
+    const txt = typeof raw === 'string' ? raw.trim() : '';
+    if (txt && !labels.includes(txt)) labels.push(txt);
+  }
+  return labels.join(', ');
+};
+
+/** Формирует описание блока .ubi со списком тегов, их типом, пинами и подписью виджета. */
+export const generateUbiDescription = (panel: Panel | null | undefined): string => {
+  const vars = tagVars(panel);
+  const title = panel?.title ? `Панель: ${panel.title}` : 'Панель: WebUI';
+  if (!vars.length) return `${title}\nТеги: нет`;
+  const lines = vars.map((v) => {
+    const label = findWidgetLabel(panel, v.tag.name);
+    return `- ${v.tag.name} (${v.ctype})${label ? ` -> ${label}` : ''}`;
+  });
+  return `${title}\nТеги:\n${lines.join('\n')}`;
 };
 
 /** Кодирует строку в UTF-16LE с BOM (0xFF 0xFE), как ожидает FLProg для файлов .ubi. */

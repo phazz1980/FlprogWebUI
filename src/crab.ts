@@ -4,6 +4,7 @@ export interface PanelTag {
   name: string;
   type: 'number' | 'bool' | 'string';
   writable?: boolean;
+  outputOnly?: boolean;
   min?: number;
   max?: number;
   /** Тип числовой переменной в МК (по умолчанию float). */
@@ -28,6 +29,7 @@ export interface TagVar {
   ident: string;
   ctype: CType;
   writable: boolean;
+  outputOnly: boolean;
 }
 
 const TRANSLIT: Record<string, string> = {
@@ -96,20 +98,22 @@ export const tagVars = (panel: Panel | null | undefined): TagVar[] => {
   const out: TagVar[] = [];
   tags.forEach((tag) => {
     if (!tag || typeof tag.name !== 'string' || !tag.name) return;
-    const writable = !!tag.writable;
+    const writable = !!tag.writable || !!tag.outputOnly;
+    const outputOnly = !!tag.outputOnly;
     const isSystemTag = tag.name === panel?.soundTag || tag.name === panel?.notifyTag;
     if (!writable && !isSystemTag && isDeadInputTag(panel as Panel, tag.name)) return;
     const base = sanitizeIdent(tag.name);
+    const hasPair = writable && !outputOnly;
     const free = (id: string) =>
-      !used.has(id) && (!writable || (!used.has(`${id}_out`) && !used.has(`${id}_in`)));
+      !used.has(id) && (!hasPair || (!used.has(`${id}_out`) && !used.has(`${id}_in`)));
     let ident = base;
     for (let n = 1; !free(ident); n++) ident = `${base}_${n}`;
     used.add(ident);
-    if (writable) {
+    if (hasPair) {
       used.add(`${ident}_out`);
       used.add(`${ident}_in`);
     }
-    out.push({ tag, ident, ctype: tagCType(tag), writable });
+    out.push({ tag, ident, ctype: tagCType(tag), writable, outputOnly });
   });
   return out;
 };
