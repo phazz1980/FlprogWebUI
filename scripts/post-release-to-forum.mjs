@@ -251,25 +251,35 @@ async function main() {
   const page = await context.newPage();
 
   try {
-    console.log(`[forum] Opening login page ${LOGIN_URL}...`);
-    await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    await assertNoCaptcha(page, 'login');
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      console.log(`[forum] Opening login page ${LOGIN_URL} (attempt ${attempt})...`);
+      await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await assertNoCaptcha(page, 'login');
 
-    await page.fill('input[name="username"]', username);
-    await page.fill('input[name="password"]', password);
-    const autoLogin = page.locator('input[name="autologin"]');
-    if (await autoLogin.count()) {
-      await autoLogin.check().catch(() => {});
-    }
+      await page.fill('input[name="username"]', username);
+      await page.fill('input[name="password"]', password);
+      const autoLogin = page.locator('input[name="autologin"]');
+      if (await autoLogin.count()) {
+        await autoLogin.check().catch(() => {});
+      }
 
-    await Promise.all([
-      page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }),
-      page.click('input[type="submit"][name="login"]'),
-    ]);
+      // phpBB отклоняет слишком быструю отправку формы (creation_time)
+      await page.waitForTimeout(3000);
 
-    const loginError = await page.locator('.error').first().textContent().catch(() => null);
-    if (loginError && loginError.trim()) {
-      throw new Error(`Forum login failed: ${loginError.trim()}`);
+      await Promise.all([
+        page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }),
+        page.click('input[type="submit"][name="login"]'),
+      ]);
+
+      const loginError = await page.locator('.error').first().textContent().catch(() => null);
+      if (loginError && loginError.trim()) {
+        if (attempt < 2 && /Ошибка отправки формы/i.test(loginError)) {
+          console.warn(`[forum] Login form token rejected, retrying: ${loginError.trim()}`);
+          continue;
+        }
+        throw new Error(`Forum login failed: ${loginError.trim()}`);
+      }
+      break;
     }
 
     const loggedIn = (await page.locator('a[href*="mode=logout"]').count()) > 0;
