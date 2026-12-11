@@ -29,8 +29,23 @@ export function buildAssembledPreviewHtml(panel: Panel | null | undefined): stri
   });
 
   const typeMap: Record<string, string> = {};
+  const simTags: Array<{ ident: string; type: string; writable: boolean; min: number; max: number }> = [];
   vars.forEach((v) => {
     typeMap[v.ident] = v.tag.type;
+    const lo = typeof v.tag.min === 'number' && Number.isFinite(v.tag.min) ? v.tag.min : 0;
+    const hi = typeof v.tag.max === 'number' && Number.isFinite(v.tag.max) ? v.tag.max : 100;
+    simTags.push({
+      ident: v.ident,
+      type: v.tag.type,
+      writable: v.writable,
+      min: lo,
+      max: hi > lo ? hi : lo + 100,
+    });
+    if (v.tag.type === 'number' && v.writable) {
+      initialState[v.ident] = Math.round((lo + (hi > lo ? hi : lo + 100)) / 2);
+    } else if (v.tag.type === 'string') {
+      initialState[v.ident] = v.writable ? 'OK' : 'Норма';
+    }
   });
 
   const escapeForScriptTag = (json: string) => json.replace(/<\//g, '<\\/');
@@ -40,6 +55,23 @@ export function buildAssembledPreviewHtml(panel: Panel | null | undefined): stri
   var panelJson = ${escapeForScriptTag(JSON.stringify(safePanel))};
   var state = ${escapeForScriptTag(JSON.stringify(initialState))};
   var typeMap = ${escapeForScriptTag(JSON.stringify(typeMap))};
+  var simTags = ${escapeForScriptTag(JSON.stringify(simTags))};
+  var simT0 = Date.now();
+  function tickSim() {
+    var t = (Date.now() - simT0) / 1000;
+    for (var i = 0; i < simTags.length; i++) {
+      var st = simTags[i];
+      if (st.writable) continue;
+      if (st.type === 'bool') {
+        if (Math.random() < 0.04) state[st.ident] = !state[st.ident];
+      } else if (st.type === 'number') {
+        var span = st.max - st.min;
+        state[st.ident] = Number((st.min + span * (0.5 + 0.4 * Math.sin(t / (6 + i * 2.3) + i)) + (Math.random() - 0.5) * span * 0.01).toFixed(2));
+      }
+    }
+  }
+  tickSim();
+  setInterval(tickSim, 500);
   window.__TAG_MAP__ = ${escapeForScriptTag(JSON.stringify(tagMap))};
   var origFetch = window.fetch ? window.fetch.bind(window) : null;
   window.fetch = function (input, init) {
