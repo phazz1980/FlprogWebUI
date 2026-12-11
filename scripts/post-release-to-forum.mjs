@@ -102,6 +102,72 @@ export function formatForumPost(release) {
   };
 }
 
+export function formatAnnouncementPost(release, headerUrl) {
+  const title = release.name || release.tag_name || 'Новый релиз';
+  const parts = [`[size=110][b]Вышел релиз ${title}[/b][/size]`];
+  if (headerUrl) {
+    parts.push('', `Описание и ссылки для скачивания — [url=${headerUrl}]в шапке темы[/url].`);
+  } else if (release.html_url) {
+    parts.push('', `[url=${release.html_url}]Страница релиза на GitHub[/url]`);
+  }
+  return {
+    subject: title,
+    message: parts.join('\n'),
+  };
+}
+
+export function mergeHeaderMessage(existingMessage, releaseMessage) {
+  const marker = '[size=120][b]Вышел релиз ';
+  const current = String(existingMessage || '').replace(/\r\n/g, '\n').trim();
+  if (!current) return releaseMessage;
+  const idx = current.indexOf(marker);
+  if (idx >= 0) {
+    const prefix = current.slice(0, idx).trimEnd();
+    return prefix ? `${prefix}\n\n${releaseMessage}` : releaseMessage;
+  }
+  return `${current}\n\n${releaseMessage}`;
+}
+
+function getTopicFirstPageUrl(targetUrl) {
+  const u = new URL(targetUrl);
+  u.searchParams.delete('start');
+  u.hash = '';
+  return u.toString();
+}
+
+async function submitPhpBbPost(page, { subject, message, fillSubject = true }) {
+  await assertNoCaptcha(page, 'posting');
+
+  if (fillSubject) {
+    const subjectInput = page.locator('input[name="subject"]');
+    if ((await subjectInput.count()) && (await subjectInput.isVisible())) {
+      const currentSubject = (await subjectInput.inputValue()).trim();
+      if (!currentSubject) {
+        await subjectInput.fill(subject);
+      }
+    }
+  }
+
+  await page.fill('textarea[name="message"]', message);
+
+  // phpBB отклоняет слишком быструю отправку формы (creation_time)
+  await page.waitForTimeout(3500);
+
+  await Promise.all([
+    page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }),
+    page.click('input[type="submit"][name="post"]'),
+  ]);
+
+  const postError = await page.locator('.error').first().textContent().catch(() => null);
+  if (postError && postError.trim()) {
+    throw new Error(`Forum post rejected: ${postError.trim()}`);
+  }
+
+  if (!page.url().includes('viewtopic.php')) {
+    throw new Error(`Unexpected URL after posting: ${page.url()}`);
+  }
+}
+
 async function resolveRelease() {
   const eventPath = process.env.GITHUB_EVENT_PATH;
   if (eventPath) {
@@ -196,57 +262,57 @@ async function main() {
     }
     console.log('[forum] Authenticated successfully.');
 
-    console.log(`[forum] Navigating to ${targetUrl}...`);
-    await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    if (targetUrl.includes('viewtopic.php')) {
+      const firstPageUrl = getTopicFirstPageUrl(targetUrl);
+      console.log(`[forum] Navigating to topic header ${firstPageUrl}...`);
+      await page.goto(firstPageUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
 
-    if (!page.url().includes('posting.php')) {
+      const editFirstLink = page.locator('a[href*="posting.php?mode=edit"]').first();
+      if (!(await editFirstLink.count())) {
+        throw new Error(`Could not find edit button for the first post on ${page.url()}`);
+      }
+
+      await Promise.all([
+        page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }),
+        editFirstLink.click(),
+      ]);
+
+      const existingHeader = await page.inputValue('textarea[name="message"]');
+      const mergedHeader = mergeHeaderMessage(existingHeader, message);
+      await submitPhpBbPost(page, { subject, message: mergedHeader, fillSubject: false });
+
+      const headerUrl = page.url();
+      console.log(`[forum] Updated first post (header): ${headerUrl}`);
+
       const replyLink = page.locator('a[href*="posting.php?mode=reply"]').first();
+      if (!(await replyLink.count())) {
+        throw new Error(`Could not find reply link on ${page.url()}`);
+      }
+
+      await Promise.all([
+        page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }),
+        replyLink.click(),
+      ]);
+
+      const announcement = formatAnnouncementPost(release, headerUrl);
+      await submitPhpBbPost(page, { subject: announcement.subject, message: announcement.message, fillSubject: true });
+      console.log(`[forum] Published release announcement reply: ${page.url()}`);
+    } else if (targetUrl.includes('viewforum.php')) {
+      console.log(`[forum] Navigating to forum ${targetUrl}...`);
+      await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
       const postLink = page.locator('a[href*="posting.php?mode=post"]').first();
-      if (targetUrl.includes('viewtopic.php') && (await replyLink.count())) {
-        await Promise.all([
-          page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }),
-          replyLink.click(),
-        ]);
-      } else if (targetUrl.includes('viewforum.php') && (await postLink.count())) {
-        await Promise.all([
-          page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }),
-          postLink.click(),
-        ]);
-      } else {
-        throw new Error(`Could not find reply/new-topic link on ${page.url()}`);
+      if (!(await postLink.count())) {
+        throw new Error(`Could not find new-topic link on ${page.url()}`);
       }
+      await Promise.all([
+        page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }),
+        postLink.click(),
+      ]);
+      await submitPhpBbPost(page, { subject, message, fillSubject: true });
+      console.log(`[forum] Published release topic: ${page.url()}`);
+    } else {
+      throw new Error(`Unsupported FORUM_TARGET_URL: ${targetUrl}`);
     }
-
-    await assertNoCaptcha(page, 'posting');
-
-    const subjectInput = page.locator('input[name="subject"]');
-    if ((await subjectInput.count()) && (await subjectInput.isVisible())) {
-      const currentSubject = (await subjectInput.inputValue()).trim();
-      if (!currentSubject) {
-        await subjectInput.fill(subject);
-      }
-    }
-
-    await page.fill('textarea[name="message"]', message);
-
-    // phpBB отклоняет слишком быструю отправку формы (creation_time)
-    await page.waitForTimeout(3500);
-
-    await Promise.all([
-      page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }),
-      page.click('input[type="submit"][name="post"]'),
-    ]);
-
-    const postError = await page.locator('.error').first().textContent().catch(() => null);
-    if (postError && postError.trim()) {
-      throw new Error(`Forum post rejected: ${postError.trim()}`);
-    }
-
-    if (!page.url().includes('viewtopic.php')) {
-      throw new Error(`Unexpected URL after posting: ${page.url()}`);
-    }
-
-    console.log(`[forum] Published release post: ${page.url()}`);
   } catch (err) {
     await page.screenshot({ path: 'forum-error.png', fullPage: true }).catch(() => {});
     throw err;
