@@ -73,11 +73,27 @@ export function markdownToPhpBbCode(markdown) {
   return out.join('\n').trim();
 }
 
+export function readChangelogSection(tag) {
+  if (!tag) return '';
+  try {
+    const md = readFileSync(resolve(process.cwd(), 'CHANGELOG.md'), 'utf8').replace(/\r\n/g, '\n');
+    const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = md.match(new RegExp(`^##\\s+${escaped}\\s*\\n([\\s\\S]*?)(?=^##\\s+|\\Z)`, 'm'));
+    return match ? match[1].trim() : '';
+  } catch {
+    return '';
+  }
+}
+
 export function formatForumPost(release) {
   const title = release.name || release.tag_name || 'Новый релиз';
   const parts = [`[size=120][b]Вышел релиз ${title}[/b][/size]`];
 
-  const bodyBb = markdownToPhpBbCode(release.body || '');
+  const rawBody = String(release.body || '').trim();
+  const isOnlyCompare = /^\*\*Full Changelog\*\*:/.test(rawBody) && !rawBody.includes('\n');
+  const effectiveBody = !rawBody || isOnlyCompare ? readChangelogSection(release.tag_name) || rawBody : rawBody;
+
+  const bodyBb = markdownToPhpBbCode(effectiveBody);
   if (bodyBb) {
     parts.push('', bodyBb);
   }
