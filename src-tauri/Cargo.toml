@@ -1,6 +1,6 @@
 [package]
 name = "flprog-webui"
-version = "0.1.0"
+version = "0.1.1"
 description = "FlprogWebUI — генератор веб-интерфейса для ESP8266/ESP32 (FLProg)"
 edition = "2021"
 
