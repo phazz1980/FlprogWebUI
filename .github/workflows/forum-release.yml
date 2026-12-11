@@ -1,0 +1,65 @@
+name: Publish Release to FLProg Forum
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Тег релиза (например v0.1.0; пусто — последний релиз)
+        required: false
+        default: ''
+
+jobs:
+  post-to-forum:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check forum secrets
+        id: check
+        env:
+          FORUM_USERNAME: ${{ secrets.FORUM_USERNAME }}
+          FORUM_PASSWORD: ${{ secrets.FORUM_PASSWORD }}
+          FORUM_TARGET_URL: ${{ secrets.FORUM_TARGET_URL }}
+        run: |
+          if [ -z "$FORUM_USERNAME" ] || [ -z "$FORUM_PASSWORD" ] || [ -z "$FORUM_TARGET_URL" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Секреты FORUM_USERNAME, FORUM_PASSWORD или FORUM_TARGET_URL не заданы — публикация на форум пропущена."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install Playwright Chromium
+        if: steps.check.outputs.configured == 'true'
+        run: |
+          npm install --no-save --no-audit --no-fund playwright
+          npx playwright install chromium
+
+      - name: Publish release post to forum.flprog.ru
+        if: steps.check.outputs.configured == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.inputs.tag }}
+          FORUM_USERNAME: ${{ secrets.FORUM_USERNAME }}
+          FORUM_PASSWORD: ${{ secrets.FORUM_PASSWORD }}
+          FORUM_TARGET_URL: ${{ secrets.FORUM_TARGET_URL }}
+        run: node scripts/post-release-to-forum.mjs
+
+      - name: Upload debug screenshot on failure
+        if: failure() && steps.check.outputs.configured == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: forum-post-error
+          path: forum-error.png
+          if-no-files-found: ignore
