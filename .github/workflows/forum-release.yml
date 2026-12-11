@@ -40,11 +40,21 @@ jobs:
         with:
           node-version: 24
 
+      - name: Cache Playwright browsers
+        if: steps.check.outputs.configured == 'true'
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium
+
       - name: Install Playwright Chromium
         if: steps.check.outputs.configured == 'true'
         run: |
           npm install --no-save --no-audit --no-fund playwright
-          npx playwright install chromium
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            npx playwright install chromium
+          fi
 
       - name: Publish release post to forum.flprog.ru
         if: steps.check.outputs.configured == 'true'
