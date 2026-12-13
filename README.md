@@ -12,6 +12,8 @@
 - **Generate Code** — генерация скетча `.ino` по текущей панели с просмотром и копированием.
 - **Получить блок (.ubi)** — конвертация скетча в блок FLProg, который подключается в проект без правки кода вручную.
 - Встроенная веб-страница на устройстве (`CrabDashbord`), работающая без интернета.
+- **Опциональный MQTT** в генераторе прошивки (`PubSubClient`) для удалённого управления.
+- Отдельное клиентское приложение (`client-app/`) для Windows и Android (мобильный вид, подключение по локальному IP или удалённо через MQTT).
 
 ## Как это работает
 
@@ -48,6 +50,22 @@ git submodule update --init
 После `npm start` приложение откроется на http://localhost:3000/Flprog-Web-UI-Generator.
 
 `npm start` и `npm run build` сами копируют парсер (`Parser/` → `public/Parser/`) и собирают веб-интерфейс для прошивки (`public/crablogic/src/` → `src/webuiHtml.ts`).
+
+### Клиентское приложение (`client-app/`)
+
+Отдельное приложение-пульт для Windows и Android (в первой версии выводит только мобильный вид панели):
+
+```bash
+cd client-app
+npm install
+npm run build
+```
+
+- Запуск в браузере без нативной сборки: `npm run dev` в `client-app/` (http://localhost:1420; автопоиск и локальный HTTP работают прямо в браузере).
+- Автопоиск в сети: перебор подсетей из интерфейсов ОС, сохранённых адресов, точки доступа ESP (`192.168.4.1`) и типовых LAN-подсетей по TCP + `/ping` без использования UDP.
+- Сборка под Windows: `cargo tauri build` в `client-app/` (использует Tauri v2, `ureq` для локального HTTP и `rumqttc` для TCP MQTT).
+- Сборка под Android: `cargo tauri android init` и `cargo tauri android build` (требуются установленные Android SDK / NDK и Android-таргеты Rust).
+- Для прошивки с включённым MQTT требуется библиотека `PubSubClient` в Arduino IDE / FLProg; топики: `<prefix>/<deviceId>/config`, `/state`, `/set`, `/sync`, `/status` (телеметрия `/state` и `/config` отправляется только по запросу/keepalive от активного клиента в `/sync`).
 
 ### Скрипты
 

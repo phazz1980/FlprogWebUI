@@ -73,34 +73,61 @@ export function maskComments(text) {
   return out.join('');
 }
 
-export function extractFunctionBody(code, funcName) {
-  const escaped = funcName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pattern = new RegExp('void\\s+' + escaped + '\\s*\\(\\s*\\)\\s*\\{');
-  const masked = maskComments(code);
-  const match = masked.match(pattern);
-  if (!match) return '';
-  let startPos = match.index + match[0].length;
+function extractBraceBody(code, startPos) {
   let braceCount = 1;
   let pos = startPos;
+  let inString = false;
+  let stringChar = '';
+  let escape = false;
   while (pos < code.length && braceCount > 0) {
-    if (code[pos] === '{') braceCount++;
-    else if (code[pos] === '}') braceCount--;
+    const ch = code[pos];
+    if (inString) {
+      if (escape) escape = false;
+      else if (ch === '\\') escape = true;
+      else if (ch === stringChar) inString = false;
+      pos++;
+      continue;
+    }
+    const rawEnd = matchRawStringEnd(code, pos);
+    if (rawEnd !== -1) {
+      pos = rawEnd;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inString = true;
+      stringChar = ch;
+      pos++;
+      continue;
+    }
+    if (ch === '/' && code[pos + 1] === '*') {
+      const end = code.indexOf('*/', pos + 2);
+      pos = end === -1 ? code.length : end + 2;
+      continue;
+    }
+    if (ch === '/' && code[pos + 1] === '/') {
+      const end = code.indexOf('\n', pos + 2);
+      pos = end === -1 ? code.length : end + 1;
+      continue;
+    }
+    if (ch === '{') braceCount++;
+    else if (ch === '}') braceCount--;
     pos++;
   }
   if (braceCount === 0) return code.slice(startPos, pos - 1).trim();
   return '';
 }
 
+export function extractFunctionBody(code, funcName) {
+  const escaped = funcName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp('void\\s+' + escaped + '\\s*\\(\\s*\\)\\s*\\{');
+  const masked = maskComments(code);
+  const match = masked.match(pattern);
+  if (!match) return '';
+  return extractBraceBody(code, match.index + match[0].length);
+}
+
 function extractCustomFunctionBody(code, startPos) {
-  let braceCount = 1;
-  let pos = startPos;
-  while (pos < code.length && braceCount > 0) {
-    if (code[pos] === '{') braceCount++;
-    else if (code[pos] === '}') braceCount--;
-    pos++;
-  }
-  if (braceCount === 0) return code.slice(startPos, pos - 1).trim();
-  return '';
+  return extractBraceBody(code, startPos);
 }
 
 function extractGlobalSection(code) {
@@ -186,7 +213,11 @@ function parseFunctionParams(paramsStr) {
     const param = p.trim();
     if (!param) return;
     const parts = param.split(/\s+/).filter(Boolean);
-    if (parts.length >= 2) params.push({ type: parts[0], name: parts[1] });
+    if (parts.length >= 2) {
+      const name = parts[parts.length - 1];
+      const type = parts.slice(0, -1).join(' ');
+      params.push({ type, name });
+    }
   });
   return params;
 }

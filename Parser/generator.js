@@ -42,9 +42,10 @@ export function uuidv4() {
 }
 
 function escapeHtml(s) {
-  const div = document.createElement('div');
-  div.textContent = s;
-  return div.innerHTML;
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 }
 
 function escapeCodeForSixx(text) {
@@ -398,14 +399,14 @@ export function createUbiXmlSixx(
     functionsXml += '\t\t\t\t\t<sixx.object sixx.id="' + funcId + '" sixx.type="CodeUserBlockFunction" sixx.env="Arduino" >\n';
     functionsXml += '\t\t\t\t\t<sixx.object sixx.id="' + funcBodyId + '" sixx.name="functionBody" sixx.type="String" sixx.env="Core" >' + bodyEncoded + '</sixx.object>\n';
     functionsXml += '\t\t\t\t\t<sixx.object sixx.id="' + funcProtoId + '" sixx.name="parsesFunctionName" sixx.type="CodeUserBlockFunctionName" sixx.env="Arduino" >\n';
-    functionsXml += '\t\t\t\t\t\t<sixx.object sixx.id="' + funcRetTypeId + '" sixx.name="declare" sixx.type="String" sixx.env="Core" >' + (funcInfo.return_type || 'void') + '</sixx.object>\n';
-    functionsXml += '\t\t\t\t\t\t<sixx.object sixx.id="' + funcNameId + '" sixx.name="name" sixx.type="String" sixx.env="Core" >' + funcName + '</sixx.object>\n';
+    functionsXml += '\t\t\t\t\t\t<sixx.object sixx.id="' + funcRetTypeId + '" sixx.name="declare" sixx.type="String" sixx.env="Core" >' + escapeHtml(funcInfo.return_type || 'void') + '</sixx.object>\n';
+    functionsXml += '\t\t\t\t\t\t<sixx.object sixx.id="' + funcNameId + '" sixx.name="name" sixx.type="String" sixx.env="Core" >' + escapeHtml(funcName) + '</sixx.object>\n';
     functionsXml += '\t\t\t\t\t\t<sixx.object sixx.id="' + funcParamsCollId + '" sixx.name="parametrs" sixx.type="OrderedCollection" sixx.env="Core" >\n';
     (funcInfo.parsed_params || []).forEach(param => {
       const fparamId = nextId(), fparamTypeId = nextId(), fparamNameId = nextId();
       functionsXml += '\t\t\t\t\t\t\t<sixx.object sixx.id="' + fparamId + '" sixx.type="CodeUserBlockFunctionParametr" sixx.env="Arduino" >\n';
-      functionsXml += '\t\t\t\t\t\t\t\t<sixx.object sixx.id="' + fparamTypeId + '" sixx.name="declare" sixx.type="String" sixx.env="Core" >' + (param.type || '') + '</sixx.object>\n';
-      functionsXml += '\t\t\t\t\t\t\t\t<sixx.object sixx.id="' + fparamNameId + '" sixx.name="name" sixx.type="String" sixx.env="Core" >' + (param.name || '') + '</sixx.object>\n';
+      functionsXml += '\t\t\t\t\t\t\t\t<sixx.object sixx.id="' + fparamTypeId + '" sixx.name="declare" sixx.type="String" sixx.env="Core" >' + escapeHtml(param.type || '') + '</sixx.object>\n';
+      functionsXml += '\t\t\t\t\t\t\t\t<sixx.object sixx.id="' + fparamNameId + '" sixx.name="name" sixx.type="String" sixx.env="Core" >' + escapeHtml(param.name || '') + '</sixx.object>\n';
       functionsXml += '\t\t\t\t\t\t\t</sixx.object>\n';
     });
     functionsXml += '\t\t\t\t\t\t</sixx.object>\n\t\t\t\t\t</sixx.object>\n\t\t\t\t\t</sixx.object>\n';

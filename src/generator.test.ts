@@ -144,3 +144,53 @@ describe('tag without write bound to input widget', () => {
     expect(desc).not.toContain('выход:');
   });
 });
+
+describe('optional MQTT in generateArduinoCode', () => {
+  it('omits MQTT code when disabled or host is empty', () => {
+    const code1 = generateArduinoCode(panel([{ name: 'A', type: 'bool', writable: true }]));
+    const code2 = generateArduinoCode(panel([{ name: 'A', type: 'bool', writable: true }]), {
+      mqtt: { enabled: false, host: 'broker.hivemq.com', port: 1883 },
+    });
+    const code3 = generateArduinoCode(panel([{ name: 'A', type: 'bool', writable: true }]), {
+      mqtt: { enabled: true, host: '   ', port: 1883 },
+    });
+    expect(code1).not.toContain('PubSubClient');
+    expect(code2).toBe(code1);
+    expect(code3).toBe(code1);
+  });
+
+  it('generates PubSubClient config, PROGMEM chunked publish, state and set handler when enabled', () => {
+    const p = panel([
+      { name: 'Pump', type: 'bool', writable: true },
+      { name: 'Temp', type: 'number', writable: false },
+    ]);
+    const code = generateArduinoCode(p, {
+      mqtt: {
+        enabled: true,
+        host: '192.168.1.10',
+        port: 1883,
+        username: 'u1',
+        password: 'p1',
+        prefix: '/home/plc/',
+        deviceId: 'ctrl 1',
+      },
+    });
+    expect(code).toContain('#include <PubSubClient.h>');
+    expect(code).toContain('const char* _MQTT_HOST = "192.168.1.10";');
+    expect(code).toContain('const uint16_t _MQTT_PORT = 1883;');
+    expect(code).toContain('const char* _MQTT_BASE = "home/plc/ctrl_1";');
+    expect(code).toContain('_mqttClient.beginPublish(topic.c_str(), len, true)');
+    expect(code).toContain('memcpy_P(buf, config_json + i, chunk);');
+    expect(code).toContain('_applyTagValue(varName, varVal);');
+    expect(code).toContain('_mqttLoop();');
+    expect(code).toContain('void _appendJsonStr(String &out, const String &s);');
+    expect(code).toContain('String _mqttExtractJsonField(const String &json, const String &key);');
+    expect(code).toContain('_mqttClient.subscribe((String(_MQTT_BASE) + "/sync").c_str());');
+    expect(code).toContain('if (_mqttClientActive)');
+    expect(code).toContain('void _mqttPublishState(bool force);');
+    expect(code).toContain('if (!force && _st == _mqttLastStateJson) return;');
+    expect(generateUbiDescription(p, { mqtt: { enabled: true, host: '192.168.1.10', port: 1883, prefix: 'home/plc', deviceId: 'ctrl_1' } })).toContain(
+      'MQTT: 192.168.1.10:1883 (home/plc/ctrl_1)',
+    );
+  });
+});

@@ -10,6 +10,46 @@ const escapeCppString = (value: string): string =>
 const escapeJsonNonAscii = (json: string): string =>
   json.replace(/[\u007f-\uffff]/g, (ch) => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
 
+export interface MqttConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  username?: string;
+  password?: string;
+  prefix?: string;
+  deviceId?: string;
+}
+
+export interface GenerateOptions {
+  mqtt?: MqttConfig;
+}
+
+const DEFAULT_MQTT: MqttConfig = {
+  enabled: false,
+  host: '',
+  port: 1883,
+  username: '',
+  password: '',
+  prefix: 'flprog/webui',
+  deviceId: 'esp_webui_1',
+};
+
+const normalizeMqtt = (mqtt?: MqttConfig): MqttConfig => {
+  if (!mqtt?.enabled) return DEFAULT_MQTT;
+  const port = Number.isFinite(mqtt.port) && mqtt.port > 0 && mqtt.port <= 65535 ? Math.round(mqtt.port) : 1883;
+  const prefix = (mqtt.prefix || 'flprog/webui').trim().replace(/^\/+|\/+$/g, '') || 'flprog/webui';
+  const deviceId = (mqtt.deviceId || 'esp_webui_1').trim().replace(/[^a-zA-Z0-9_-]/g, '_') || 'esp_webui_1';
+  return {
+    enabled: true,
+    host: (mqtt.host || '').trim(),
+    port,
+    username: (mqtt.username || '').trim(),
+    password: mqtt.password || '',
+    prefix,
+    deviceId,
+  };
+};
+
 /**
  * Прошивка отдаёт внешнему приложению (CrabDashbord):
  *   /config  - JSON панели (теги и виджеты),
@@ -17,7 +57,9 @@ const escapeJsonNonAscii = (json: string): string =>
  *   /set     - запись: var=<ident>&value=..., пишет в <ident>_out,
  *   /ping    - ESP32-WEBUI.
  */
-export const generateArduinoCode = (panel: Panel | null | undefined): string => {
+export const generateArduinoCode = (panel: Panel | null | undefined, options?: GenerateOptions): string => {
+  const mqtt = normalizeMqtt(options?.mqtt);
+  const mqttEnabled = mqtt.enabled && mqtt.host.length > 0;
   const vars: TagVar[] = tagVars(panel);
   const tagMap: Record<string, string> = {};
   vars.forEach((v) => {
@@ -94,10 +136,211 @@ export const generateArduinoCode = (panel: Panel | null | undefined): string => 
     .join('\n');
 
   const loopSound = soundVar && soundVar.writable && !soundVar.outputOnly ? '  sound_enabled_in = sound_enabled_out;\n' : '';
+  const mqttBaseTopic = `${mqtt.prefix}/${mqtt.deviceId}`;
+
+  const mqttStateEntries = stateStatements
+    .map((s, i) => {
+      const [key, body] = s.split('\u0000');
+      const open = i === 0 ? '{' : ',';
+      let appendExpr = '';
+      if (body.includes('printJsonStr(server,')) {
+        const srcExpr = body.replace(/^printJsonStr\(server,\s*/, '').replace(/\);$/, '');
+        appendExpr = `_appendJsonStr(_st, ${srcExpr});`;
+      } else if (body.includes('isnan(')) {
+        const srcExpr = body.split('isnan(')[1].split(')')[0];
+        appendExpr = `if (isnan(${srcExpr}) || isinf(${srcExpr})) _st += "null"; else _st += String(${srcExpr});`;
+      } else if (body.includes('? "true" : "false"')) {
+        const srcExpr = body.replace(/^server->print\(/, '').replace(/\s*\?\s*"true"\s*:\s*"false"\);$/, '');
+        appendExpr = `_st += (${srcExpr} ? "true" : "false");`;
+      } else {
+        const srcExpr = body.replace(/^server->print\(/, '').replace(/\);$/, '');
+        appendExpr = `_st += String(${srcExpr});`;
+      }
+      return `  _st += "${open}\\"${escapeCppString(key)}\\":"; ${appendExpr}`;
+    })
+    .join('\n');
+
+  const mqttInclude = mqttEnabled ? '#include <PubSubClient.h>\n' : '';
+  const mqttDecls = mqttEnabled
+    ? `
+WiFiClient _mqttWifi;
+PubSubClient _mqttClient(_mqttWifi);
+unsigned long _mqttLastReconnect = 0;
+unsigned long _mqttLastState = 0;
+bool _mqttClientActive = false;
+unsigned long _mqttActiveSince = 0;
+String _mqttLastStateJson = "";
+const char* _MQTT_HOST = "${escapeCppString(mqtt.host)}";
+const uint16_t _MQTT_PORT = ${mqtt.port};
+const char* _MQTT_USER = "${escapeCppString(mqtt.username || '')}";
+const char* _MQTT_PASS = "${escapeCppString(mqtt.password || '')}";
+const char* _MQTT_ID = "${escapeCppString(mqtt.deviceId || 'esp_webui_1')}";
+const char* _MQTT_BASE = "${escapeCppString(mqttBaseTopic)}";
+void _applyTagValue(String varName, String varVal);
+void _appendJsonStr(String &out, const String &s);
+void _mqttPublishConfig();
+void _mqttPublishState(bool force);
+String _mqttExtractJsonField(const String &json, const String &key);
+void _mqttCallback(char* topic, byte* payload, unsigned int length);
+void _mqttLoop();
+`
+    : '';
+  const mqttSetup = mqttEnabled
+    ? `  _mqttClient.setServer(_MQTT_HOST, _MQTT_PORT);
+  _mqttClient.setBufferSize(512);
+  _mqttClient.setCallback(_mqttCallback);
+`
+    : '';
+  const mqttLoopCall = mqttEnabled ? '  _mqttLoop();\n' : '';
+  const mqttHelpers = mqttEnabled
+    ? `
+void _applyTagValue(String varName, String varVal) {
+  if (false) {
+  }
+${setHandlers}
+}
+
+void _appendJsonStr(String &out, const String &s) {
+  out += '"';
+  for (size_t i = 0; i < s.length(); i++) {
+    char c = s[i];
+    if (c == '"' || c == '\\\\') { out += '\\\\'; out += c; }
+    else if (c == '\\n') { out += "\\\\n"; }
+    else if (c == '\\r') { out += "\\\\r"; }
+    else if (c == '\\t') { out += "\\\\t"; }
+    else if ((unsigned char)c >= 0x20) { out += c; }
+  }
+  out += '"';
+}
+
+void _mqttPublishConfig() {
+  String topic = String(_MQTT_BASE) + "/config";
+  const size_t len = sizeof(config_json) - 1;
+  if (!_mqttClient.beginPublish(topic.c_str(), len, true)) return;
+  uint8_t buf[256];
+  for (size_t i = 0; i < len; i += sizeof(buf)) {
+    size_t chunk = len - i;
+    if (chunk > sizeof(buf)) chunk = sizeof(buf);
+    memcpy_P(buf, config_json + i, chunk);
+    _mqttClient.write(buf, chunk);
+    delay(1);
+  }
+  _mqttClient.endPublish();
+}
+
+void _mqttPublishState(bool force) {
+  if (!_mqttClient.connected()) return;
+  String _st;
+  _st.reserve(256);
+${mqttStateEntries}
+  _st += "}";
+  if (!force && _st == _mqttLastStateJson) return;
+  _mqttLastStateJson = _st;
+  String topic = String(_MQTT_BASE) + "/state";
+  if (_mqttClient.beginPublish(topic.c_str(), _st.length(), false)) {
+    _mqttClient.write((const uint8_t*)_st.c_str(), _st.length());
+    _mqttClient.endPublish();
+  }
+}
+
+String _mqttExtractJsonField(const String &json, const String &key) {
+  String pat = "\\"" + key + "\\"";
+  int k = json.indexOf(pat);
+  if (k < 0) return "";
+  int colon = json.indexOf(':', k + pat.length());
+  if (colon < 0) return "";
+  int p = colon + 1;
+  while (p < (int)json.length() && (json[p] == ' ' || json[p] == '\\t')) p++;
+  if (p >= (int)json.length()) return "";
+  if (json[p] == '"') {
+    p++;
+    String res;
+    while (p < (int)json.length()) {
+      char c = json[p++];
+      if (c == '\\\\' && p < (int)json.length()) { res += json[p++]; continue; }
+      if (c == '"') break;
+      res += c;
+    }
+    return res;
+  }
+  int end = p;
+  while (end < (int)json.length() && json[end] != ',' && json[end] != '}' && json[end] != ' ') end++;
+  return json.substring(p, end);
+}
+
+void _mqttCallback(char* topic, byte* payload, unsigned int length) {
+  String msg;
+  msg.reserve(length + 1);
+  for (unsigned int i = 0; i < length; i++) msg += (char)payload[i];
+  msg.trim();
+  if (String(topic).endsWith("/sync")) {
+    if (msg == "off") {
+      _mqttClientActive = false;
+    } else if (msg == "keep") {
+      _mqttClientActive = true;
+      _mqttActiveSince = millis();
+    } else {
+      _mqttClientActive = true;
+      _mqttActiveSince = millis();
+      _mqttPublishConfig();
+      _mqttPublishState(true);
+    }
+    return;
+  }
+  String varName;
+  String varVal;
+  if (msg.startsWith("{")) {
+    varName = _mqttExtractJsonField(msg, "var");
+    varVal = _mqttExtractJsonField(msg, "value");
+  } else {
+    int eq = msg.indexOf('=');
+    if (eq > 0) {
+      varName = msg.substring(0, eq);
+      varVal = msg.substring(eq + 1);
+    }
+  }
+  if (varName.length() > 0) {
+    _applyTagValue(varName, varVal);
+    _mqttClientActive = true;
+    _mqttActiveSince = millis();
+    _mqttPublishState(true);
+  }
+}
+
+void _mqttLoop() {
+  if (!_mqttClient.connected()) {
+    unsigned long now = millis();
+    if (now - _mqttLastReconnect >= 5000) {
+      _mqttLastReconnect = now;
+      String statusTopic = String(_MQTT_BASE) + "/status";
+      bool ok = (_MQTT_USER[0] != '\\0')
+        ? _mqttClient.connect(_MQTT_ID, _MQTT_USER, _MQTT_PASS, statusTopic.c_str(), 0, true, "offline")
+        : _mqttClient.connect(_MQTT_ID, statusTopic.c_str(), 0, true, "offline");
+      if (ok) {
+        _mqttClient.publish(statusTopic.c_str(), "online", true);
+        _mqttClient.subscribe((String(_MQTT_BASE) + "/set").c_str());
+        _mqttClient.subscribe((String(_MQTT_BASE) + "/sync").c_str());
+      }
+    }
+    return;
+  }
+  _mqttClient.loop();
+  if (_mqttClientActive) {
+    unsigned long now = millis();
+    if (now - _mqttActiveSince >= 15000) {
+      _mqttClientActive = false;
+    } else if (now - _mqttLastState >= 500) {
+      _mqttLastState = now;
+      _mqttPublishState(false);
+    }
+  }
+}
+`
+    : '';
 
   return `/* @once */
 #include "flprogWebServer.h"
-
+${mqttInclude}
 int port=80; //par
 FLProgWebServer WebServer(&FLPROG_WIFI_INTERFACE1, port);
 
@@ -108,6 +351,7 @@ void printJsonStr(FLProgWebServer *server, String s);
 void handleState(FLProgWebServer *server);
 void handlePing(FLProgWebServer *server);
 void handle404(FLProgWebServer *server);
+${mqttDecls}
 
 const char config_json[] PROGMEM =
 R"rawliteral(
@@ -129,7 +373,7 @@ void setup() {
   WebServer.addHandler("/state", handleState);
   WebServer.addHandler("/ping", handlePing);
   WebServer.add404Page(handle404);
-}
+${mqttSetup}}
 
 void loop() {
   WebServer.pool();
@@ -137,8 +381,7 @@ void loop() {
     WebServer.pool();
   }
 
-${loopSound}
-}
+${loopSound}${mqttLoopCall}}
 
 void handleRoot(FLProgWebServer *server) {
   const size_t len = ${WEBUI_HTML_GZ_LEN};
@@ -189,9 +432,7 @@ void handleSetVar(FLProgWebServer *server) {
     return;
   }
 
-  if (false) {
-  }
-${setHandlers}
+${mqttEnabled ? '  _applyTagValue(varName, varVal);' : `  if (false) {\n  }\n${setHandlers}`}
 
   server->print("HTTP/1.1 200 OK\\r\\n");
   server->print("Access-Control-Allow-Origin: *\\r\\n");
@@ -248,7 +489,7 @@ void handle404(FLProgWebServer *server) {
     "</body></html>"
   );
 }
-`;
+${mqttHelpers}`;
 };
 
 const findWidgetLabel = (panel: Panel | null | undefined, tagName: string): string => {
@@ -265,15 +506,20 @@ const findWidgetLabel = (panel: Panel | null | undefined, tagName: string): stri
 };
 
 /** Формирует описание блока .ubi со списком тегов, их типом, пинами и подписью виджета. */
-export const generateUbiDescription = (panel: Panel | null | undefined): string => {
+export const generateUbiDescription = (panel: Panel | null | undefined, options?: GenerateOptions): string => {
   const vars = tagVars(panel);
   const title = panel?.title ? `Панель: ${panel.title}` : 'Панель: WebUI';
-  if (!vars.length) return `${title}\nТеги: нет`;
+  const mqtt = normalizeMqtt(options?.mqtt);
+  const mqttLine =
+    mqtt.enabled && mqtt.host.length > 0
+      ? `\nMQTT: ${mqtt.host}:${mqtt.port} (${mqtt.prefix}/${mqtt.deviceId})`
+      : '';
+  if (!vars.length) return `${title}${mqttLine}\nТеги: нет`;
   const lines = vars.map((v) => {
     const label = findWidgetLabel(panel, v.tag.name);
     return `- ${v.tag.name} (${v.ctype})${label ? ` -> ${label}` : ''}`;
   });
-  return `${title}\nТеги:\n${lines.join('\n')}`;
+  return `${title}${mqttLine}\nТеги:\n${lines.join('\n')}`;
 };
 
 /** Кодирует строку в UTF-16LE с BOM (0xFF 0xFE), как ожидает FLProg для файлов .ubi. */

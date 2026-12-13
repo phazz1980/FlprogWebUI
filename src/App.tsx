@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useEditorStore } from './store';
-import { encodeUtf16LeWithBom, generateArduinoCode, generateUbiDescription } from './generator';
+import { encodeUtf16LeWithBom, generateArduinoCode, generateUbiDescription, MqttConfig } from './generator';
 import { Panel } from './crab';
 import { buildAssembledPreviewHtml } from './assembledPreview';
 import { APP_VERSION } from './version';
@@ -35,11 +35,38 @@ function App() {
   const [nativeToolbarMounted, setNativeToolbarMounted] = useState(false);
   const [copyToastVisible, setCopyToastVisible] = useState(false);
   const [editorMissing, setEditorMissing] = useState(false);
+  const [mqtt, setMqtt] = useState<MqttConfig>(() => {
+    try {
+      const saved = localStorage.getItem('flprog_webui_mqtt');
+      if (saved) return JSON.parse(saved) as MqttConfig;
+    } catch {
+      // ignore invalid storage
+    }
+    return {
+      enabled: false,
+      host: '',
+      port: 1883,
+      username: '',
+      password: '',
+      prefix: 'flprog/webui',
+      deviceId: 'esp_webui_1',
+    };
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('flprog_webui_mqtt', JSON.stringify(mqtt));
+    } catch {
+      // ignore storage errors
+    }
+  }, [mqtt]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<any>(null);
   const previewBlobUrlRef = useRef<string | null>(null);
   const previewOpenedRef = useRef(false);
+  const mqttRef = useRef<MqttConfig>(mqtt);
+  mqttRef.current = mqtt;
 
   /** Свежая панель прямо из редактора (на случай, если последнее сообщение ещё не дошло). */
   const currentPanel = useCallback((): Panel | null => {
@@ -207,6 +234,112 @@ function App() {
         }
       }
 
+      // Встраиваем секцию опционального MQTT в левую панель редактора (.ed-left-body)
+      const leftBody = doc.querySelector('.ed-left-body');
+      if (leftBody && !doc.getElementById('flprogMqttCard')) {
+        const d = doc;
+        const cur = mqttRef.current;
+        const details = d.createElement('details');
+        details.id = 'flprogMqttCard';
+        details.className = 'ed-card';
+        details.open = Boolean(cur.enabled);
+
+        const summary = d.createElement('summary');
+        summary.className = 'ed-card-h';
+        const sumSpan = d.createElement('span');
+        sumSpan.textContent = 'MQTT (удалённый доступ)';
+        summary.appendChild(sumSpan);
+        details.appendChild(summary);
+
+        const body = d.createElement('div');
+        body.className = 'ed-card-b';
+
+        const swLabel = d.createElement('label');
+        swLabel.className = 'ed-swfield';
+        const swText = d.createElement('span');
+        swText.className = 'ed-fl';
+        swText.textContent = 'Включить MQTT';
+        const swIn = d.createElement('input');
+        swIn.type = 'checkbox';
+        swIn.id = 'flprogMqttEnabled';
+        swIn.className = 'ed-swin';
+        swIn.checked = Boolean(cur.enabled);
+        const swTrack = d.createElement('span');
+        swTrack.className = 'ed-sw';
+        swLabel.append(swText, swIn, swTrack);
+        body.appendChild(swLabel);
+
+        const fieldsWrap = d.createElement('div');
+        fieldsWrap.id = 'flprogMqttFields';
+        fieldsWrap.style.display = cur.enabled ? 'flex' : 'none';
+        fieldsWrap.style.flexDirection = 'column';
+        fieldsWrap.style.gap = '6px';
+
+        const addField = (
+          id: string,
+          label: string,
+          type: string,
+          value: string,
+          placeholder: string,
+          onInput: (val: string) => void,
+        ) => {
+          const fl = d.createElement('label');
+          fl.className = 'ed-f';
+          const sp = d.createElement('span');
+          sp.className = 'ed-fl';
+          sp.textContent = label;
+          const inp = d.createElement('input');
+          inp.id = id;
+          inp.type = type;
+          inp.value = value;
+          inp.placeholder = placeholder;
+          inp.autocomplete = 'off';
+          if (type === 'number') {
+            inp.min = '1';
+            inp.max = '65535';
+          }
+          inp.addEventListener('input', () => onInput(inp.value));
+          fl.append(sp, inp);
+          fieldsWrap.appendChild(fl);
+        };
+
+        addField('flprogMqttHost', 'Брокер', 'text', cur.host || '', 'broker.hivemq.com или IP', (val) =>
+          setMqtt((m) => ({ ...m, host: val })),
+        );
+        addField('flprogMqttPort', 'Порт', 'number', String(cur.port || 1883), '1883', (val) =>
+          setMqtt((m) => ({ ...m, port: Number(val) || 1883 })),
+        );
+        addField('flprogMqttDeviceId', 'Device ID', 'text', cur.deviceId || '', 'esp_webui_1', (val) =>
+          setMqtt((m) => ({ ...m, deviceId: val })),
+        );
+        addField('flprogMqttPrefix', 'Префикс', 'text', cur.prefix || '', 'flprog/webui', (val) =>
+          setMqtt((m) => ({ ...m, prefix: val })),
+        );
+        addField('flprogMqttUser', 'Логин', 'text', cur.username || '', 'необязательно', (val) =>
+          setMqtt((m) => ({ ...m, username: val })),
+        );
+        addField('flprogMqttPass', 'Пароль', 'password', cur.password || '', 'необязательно', (val) =>
+          setMqtt((m) => ({ ...m, password: val })),
+        );
+
+        swIn.addEventListener('change', () => {
+          const checked = swIn.checked;
+          fieldsWrap.style.display = checked ? 'flex' : 'none';
+          if (checked) details.open = true;
+          setMqtt((m) => ({ ...m, enabled: checked }));
+        });
+
+        body.appendChild(fieldsWrap);
+        details.appendChild(body);
+
+        const firstCard = leftBody.querySelector('details.ed-card');
+        if (firstCard && firstCard.nextSibling) {
+          leftBody.insertBefore(details, firstCard.nextSibling);
+        } else {
+          leftBody.appendChild(details);
+        }
+      }
+
       setNativeToolbarMounted(true);
     };
 
@@ -286,7 +419,7 @@ function App() {
     try {
       const stamp = getCreationStamp();
       const baseName = `Flprog_WebUI_${stamp}`;
-      const code = generateArduinoCode(currentPanel());
+      const code = generateArduinoCode(currentPanel(), { mqtt });
       await saveGeneratedFile(`${baseName}.ino`, code, 'text/plain;charset=utf-8');
     } catch (error: any) {
       console.error('INO save error', error);
@@ -309,8 +442,8 @@ function App() {
       const stamp = getCreationStamp();
       const blockName = `Flprog_WebUI_${stamp}`;
       const panelSnapshot = currentPanel();
-      const inoCode = generateArduinoCode(panelSnapshot);
-      const description = generateUbiDescription(panelSnapshot);
+      const inoCode = generateArduinoCode(panelSnapshot, { mqtt });
+      const description = generateUbiDescription(panelSnapshot, { mqtt });
       const parsed = parserApi.parseArduinoCode(inoCode);
       const setupCode = parserApi.extractFunctionBody(inoCode, 'setup');
       const loopCode = parserApi.extractFunctionBody(inoCode, 'loop');
@@ -341,8 +474,8 @@ function App() {
 
   const code = useMemo(() => {
     if (!showCode) return '';
-    return generateArduinoCode(currentPanel() ?? panel);
-  }, [showCode, panel, currentPanel]);
+    return generateArduinoCode(currentPanel() ?? panel, { mqtt });
+  }, [showCode, panel, currentPanel, mqtt]);
 
   return (
     <div className="App app-root">
