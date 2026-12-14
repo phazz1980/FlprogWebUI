@@ -115,7 +115,7 @@ export const generateArduinoCode = (panel: Panel | null | undefined, options?: G
     } else if (v.ctype === 'int') {
       addState(v.ident, `server->print(${src});`);
     } else if (v.ctype === 'float') {
-      addState(v.ident, `if (isnan(${src}) || isinf(${src})) server->print("null"); else server->print(${src});`);
+      addState(v.ident, `if (isnan(${src}) || isinf(${src})) server->print("null"); else server->print(String(${src}).c_str());`);
     } else {
       addState(v.ident, `printJsonStr(server, ${src});`);
     }

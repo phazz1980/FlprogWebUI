@@ -31,6 +31,7 @@
     "build": "react-scripts build",
     "build:portable": "node scripts/build-portable.mjs",
     "version:set": "node scripts/set-version.mjs",
+    "version:client": "node scripts/set-version.mjs client",
     "test": "react-scripts test",
     "eject": "react-scripts eject"
   },

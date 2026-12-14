@@ -1,6 +1,6 @@
 [package]
 name = "flprog-webui-client"
-version = "0.1.0"
+version = "0.1.2"
 description = "FlprogWebUI Client — мобильный клиент для контроллеров ESP8266/ESP32 (HTTP + MQTT)"
 edition = "2021"
 

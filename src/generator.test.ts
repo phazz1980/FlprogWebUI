@@ -51,7 +51,7 @@ describe('generateArduinoCode', () => {
     expect(code).toContain('Level_out = varVal.toInt();');
     expect(code).not.toContain('varName == "Temp"'); // только записываемые теги
     expect(code).toContain('server->print("{\\"Pump1_Run\\":"); server->print(Pump1_Run_in ? "true" : "false");');
-    expect(code).toContain('server->print(",\\"Temp\\":"); if (isnan(Temp) || isinf(Temp)) server->print("null"); else server->print(Temp);');
+    expect(code).toContain('server->print(",\\"Temp\\":"); if (isnan(Temp) || isinf(Temp)) server->print("null"); else server->print(String(Temp).c_str());');
     expect(code).toContain('server->print(",\\"Status_Text\\":"); printJsonStr(server, Status_Text);');
     expect(code).toContain('void printJsonStr(FLProgWebServer *server, String s)');
     expect(code).toContain('void handleRoot(FLProgWebServer *server);');

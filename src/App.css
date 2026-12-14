@@ -301,6 +301,21 @@
 .generate-code-btn:hover {
   background-color: #1e40af;
 }
+.help-toolbar-btn {
+  padding: 5px 12px;
+  cursor: pointer;
+  background-color: #ffffff;
+  color: #1e293b;
+  border: 1px solid #d3dce8;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.help-toolbar-btn:hover {
+  background-color: #eef3fb;
+  border-color: #1d4ed8;
+  color: #1d4ed8;
+}
 .code-modal-backdrop {
   position: fixed;
   inset: 0;
@@ -385,6 +400,46 @@
 }
 .code-btn-copy:hover {
   background: #047857;
+}
+.help-modal {
+  width: min(740px, 90vw);
+  max-height: 84vh;
+  height: auto;
+}
+.help-modal-body {
+  overflow-y: auto;
+  padding-right: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: #1e293b;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.help-modal-body h4 {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #0f172a;
+}
+.help-modal-body p {
+  margin: 0;
+}
+.help-modal-body ul,
+.help-modal-body ol {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.help-modal-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  background: #eef3fb;
+  color: #0f172a;
+  padding: 1px 5px;
+  border-radius: 4px;
 }
 .editor-frame {
   flex: 1;

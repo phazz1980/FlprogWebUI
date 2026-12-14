@@ -1,9 +1,14 @@
 import './style.css';
+import exampleCyberCss from '../examples/cyber-neon.css?raw';
+import { APP_VERSION } from './version';
 import {
   ConnectionMode,
   createEmptyDevice,
+  CustomCssConfig,
   DeviceProfile,
+  loadCustomCss,
   loadDevices,
+  saveCustomCss,
   saveDevices,
 } from './storage';
 import { ActiveConnection, connectDevice, DiscoveredDevice, scanLanDevices } from './transport';
@@ -29,6 +34,27 @@ let scanRanOnce = false;
 let soundLoop = 0;
 let audioCtx: AudioContext | null = null;
 let toastTimer = 0;
+let customCss: CustomCssConfig = loadCustomCss();
+
+function applyCustomCss(cfg: CustomCssConfig): void {
+  let styleEl = document.getElementById('flprog-custom-css') as HTMLStyleElement | null;
+  if (!styleEl) {
+    styleEl = document.createElement('style');
+    styleEl.id = 'flprog-custom-css';
+  }
+  document.head.appendChild(styleEl);
+  styleEl.textContent = cfg.enabled ? cfg.css : '';
+}
+
+function isCustomCssActive(cfg: CustomCssConfig = customCss): boolean {
+  return cfg.enabled && cfg.css.trim().length > 0;
+}
+
+function syncCssButtonState(): void {
+  document.getElementById('btnCustomCss')?.classList.toggle('btn-css-on', isCustomCssActive());
+}
+
+applyCustomCss(customCss);
 
 function stopBeepLoop(): void {
   if (soundLoop) {
@@ -126,11 +152,21 @@ function renderDeviceList(): void {
     })
     .join('');
 
+  document.title = `FlprogWebUI Client v${APP_VERSION}`;
   appEl.innerHTML = `
     <div class="app-shell">
       <header class="topbar">
-        <div class="topbar-title">FlprogWebUI Client</div>
+        <div class="topbar-left">
+          <div class="topbar-title">FlprogWebUI Client</div>
+          <span class="topbar-ver">v${escapeHtml(APP_VERSION)}</span>
+        </div>
         <div class="topbar-actions">
+          <button
+            type="button"
+            class="btn btn-sm ${isCustomCssActive() ? 'btn-css-on' : ''}"
+            id="btnCustomCss"
+            title="Пользовательские CSS-стили"
+          >CSS</button>
           <button type="button" class="btn btn-sm" id="btnScan" ${scanning ? 'disabled' : ''}>
             ${scanning ? 'Поиск…' : 'Найти в сети'}
           </button>
@@ -193,6 +229,7 @@ function renderDeviceList(): void {
     ${editingDevice ? renderFormModal(editingDevice) : ''}
   `;
 
+  document.getElementById('btnCustomCss')?.addEventListener('click', openCssModal);
   document.getElementById('btnAdd')?.addEventListener('click', () => {
     editingDevice = createEmptyDevice();
     render();
@@ -359,6 +396,118 @@ function bindFormModal(): void {
   });
 }
 
+function openCssModal(): void {
+  if (document.getElementById('cssModalRoot')) return;
+  const saved: CustomCssConfig = { ...customCss };
+  const root = document.createElement('div');
+  root.id = 'cssModalRoot';
+  root.innerHTML = `
+    <div class="modal-backdrop css-modal-backdrop" id="cssBackdrop">
+      <div class="modal-card css-modal-card" role="dialog" aria-modal="true" aria-label="Пользовательский CSS">
+        <h3>Пользовательский CSS</h3>
+        <label class="css-toggle">
+          <input type="checkbox" id="cssEnabled" />
+          <span>Включить свои CSS-стили</span>
+        </label>
+        <div class="css-tools">
+          <button type="button" class="btn btn-sm" id="btnLoadExample">Пример: Cyber Neon</button>
+          <label class="btn btn-sm">
+            Файл .css
+            <input type="file" id="cssFileInput" accept=".css,text/css" hidden />
+          </label>
+          <button type="button" class="btn btn-danger btn-sm" id="btnClearCss">Сбросить</button>
+        </div>
+        <textarea
+          id="cssEditor"
+          class="css-editor"
+          spellcheck="false"
+          placeholder="/* Вставьте свои CSS-стили для панели и виджетов (.cl-panel, .cl-card, .cl-w ...) */"
+        ></textarea>
+        <div class="css-hint">Изменения сразу отображаются в приложении; нажмите «Сохранить» для записи.</div>
+        <div class="modal-actions">
+          <button type="button" class="btn" id="btnCancelCss">Отмена</button>
+          <button type="button" class="btn btn-primary" id="btnSaveCss">Сохранить</button>
+        </div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(root);
+
+  const enabledChk = document.getElementById('cssEnabled') as HTMLInputElement;
+  const editor = document.getElementById('cssEditor') as HTMLTextAreaElement;
+  const fileInput = document.getElementById('cssFileInput') as HTMLInputElement;
+  enabledChk.checked = saved.enabled;
+  editor.value = saved.css;
+
+  let previewTimer = 0;
+  const readDraft = (): CustomCssConfig => ({
+    enabled: enabledChk.checked,
+    css: editor.value,
+  });
+  const applyDraftNow = () => {
+    window.clearTimeout(previewTimer);
+    applyCustomCss(readDraft());
+  };
+
+  const cleanup = () => {
+    window.clearTimeout(previewTimer);
+    window.removeEventListener('keydown', onKeyDown);
+    root.remove();
+  };
+  const cancel = () => {
+    applyCustomCss(saved);
+    cleanup();
+  };
+  const save = () => {
+    window.clearTimeout(previewTimer);
+    customCss = readDraft();
+    saveCustomCss(customCss);
+    applyCustomCss(customCss);
+    syncCssButtonState();
+    cleanup();
+    showToast(isCustomCssActive() ? 'CSS-стили сохранены' : 'Пользовательский CSS отключён');
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') cancel();
+  };
+
+  window.addEventListener('keydown', onKeyDown);
+  document.getElementById('cssBackdrop')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) cancel();
+  });
+  document.getElementById('btnCancelCss')?.addEventListener('click', cancel);
+  document.getElementById('btnSaveCss')?.addEventListener('click', save);
+
+  enabledChk.addEventListener('change', applyDraftNow);
+  editor.addEventListener('input', () => {
+    window.clearTimeout(previewTimer);
+    previewTimer = window.setTimeout(() => applyCustomCss(readDraft()), 150);
+  });
+
+  document.getElementById('btnLoadExample')?.addEventListener('click', () => {
+    editor.value = exampleCyberCss;
+    enabledChk.checked = true;
+    applyDraftNow();
+  });
+
+  document.getElementById('btnClearCss')?.addEventListener('click', () => {
+    editor.value = '';
+    enabledChk.checked = false;
+    applyDraftNow();
+  });
+
+  fileInput.addEventListener('change', () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = '';
+    if (!file) return;
+    void file.text().then((text) => {
+      editor.value = text;
+      enabledChk.checked = true;
+      applyDraftNow();
+    });
+  });
+}
+
 async function closeActiveConnection(): Promise<void> {
   stopBeepLoop();
   if (activeConn) {
@@ -382,7 +531,15 @@ function renderPanelView(dev: DeviceProfile): void {
           <button type="button" class="btn btn-sm" id="btnBack">← Назад</button>
           <div class="topbar-title">${escapeHtml(dev.name || 'Устройство')}</div>
         </div>
-        <span class="badge" id="connStatus">Подключение…</span>
+        <div class="topbar-actions">
+          <button
+            type="button"
+            class="btn btn-sm ${isCustomCssActive() ? 'btn-css-on' : ''}"
+            id="btnCustomCss"
+            title="Пользовательские CSS-стили"
+          >CSS</button>
+          <span class="badge" id="connStatus">Подключение…</span>
+        </div>
       </header>
       <div class="mobile-panel-frame">
         <div id="panelHost">
@@ -395,6 +552,7 @@ function renderPanelView(dev: DeviceProfile): void {
   const statusEl = document.getElementById('connStatus')!;
   const panelHost = document.getElementById('panelHost')!;
 
+  document.getElementById('btnCustomCss')?.addEventListener('click', openCssModal);
   document.getElementById('btnBack')?.addEventListener('click', () => {
     void closeActiveConnection().then(() => {
       activeDevice = null;

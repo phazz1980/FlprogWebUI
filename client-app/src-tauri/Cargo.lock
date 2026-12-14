@@ -758,7 +758,7 @@ dependencies = [
 
 [[package]]
 name = "flprog-webui-client"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "if-addrs",
  "rumqttc",

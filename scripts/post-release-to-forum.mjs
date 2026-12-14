@@ -85,9 +85,33 @@ export function readChangelogSection(tag) {
   }
 }
 
-export function formatForumPost(release) {
+export function formatProgramDescription(repo = process.env.GITHUB_REPOSITORY || 'phazz1980/FlprogWebUI') {
+  const safeRepo = (repo || 'phazz1980/FlprogWebUI').trim();
+  return [
+    '[size=130][b]FlprogWebUI[/b][/size]',
+    'Визуальный редактор веб-интерфейсов для контроллеров ESP8266 и ESP32 в [b]FLProg[/b]. Позволяет собрать панель управления и получить готовый скетч ([b].ino[/b]) или пользовательский блок ([b].ubi[/b]) — веб-страница хранится прямо в памяти контроллера и работает в локальной сети без интернета.',
+    '',
+    '[b]Основные возможности:[/b]',
+    '[list]',
+    '[*]Визуальный редактор панелей: страницы, карточки, кнопки, переключатели, слайдеры, уставки, списки, индикаторы, графики, датчики, звук и уведомления.',
+    '[*]Генерация скетча [b].ino[/b] и готового блока [b].ubi[/b] для импорта в FLProg без ручной правки кода.',
+    '[*]Живой предпросмотр собранного интерфейса в браузере (ПК, планшет, телефон) и сжатие веб-страницы в gzip для экономии памяти МК.',
+    '[*]Опциональный [b]MQTT[/b] для удалённого управления и клиентское приложение-пульт для Windows и Android.',
+    '[*]Онлайн-демо: [url=https://phazz1980.github.io/FlprogWebUI/]phazz1980.github.io/FlprogWebUI[/url]',
+    '[/list]',
+    '',
+    `[img]https://raw.githubusercontent.com/${safeRepo}/master/docs/screenshots/editor.png[/img]`,
+    `[img]https://raw.githubusercontent.com/${safeRepo}/master/docs/screenshots/preview.png[/img]`,
+  ].join('\n');
+}
+
+export function formatForumPost(release, options = {}) {
   const title = release.name || release.tag_name || 'Новый релиз';
-  const parts = [`[size=120][b]Вышел релиз ${title}[/b][/size]`];
+  const parts = [
+    formatProgramDescription(options.repo),
+    '',
+    `[size=120][b]Вышел релиз ${title}[/b][/size]`,
+  ];
 
   const rawBody = String(release.body || '').trim();
   const isOnlyCompare = /^\*\*Full Changelog\*\*:/.test(rawBody) && !rawBody.includes('\n');
@@ -130,18 +154,6 @@ export function formatAnnouncementPost(release, headerUrl) {
     subject: title,
     message: parts.join('\n'),
   };
-}
-
-export function mergeHeaderMessage(existingMessage, releaseMessage) {
-  const marker = '[size=120][b]Вышел релиз ';
-  const current = String(existingMessage || '').replace(/\r\n/g, '\n').trim();
-  if (!current) return releaseMessage;
-  const idx = current.indexOf(marker);
-  if (idx >= 0) {
-    const prefix = current.slice(0, idx).trimEnd();
-    return prefix ? `${prefix}\n\n${releaseMessage}` : releaseMessage;
-  }
-  return `${current}\n\n${releaseMessage}`;
 }
 
 function getTopicFirstPageUrl(targetUrl) {
@@ -303,9 +315,7 @@ async function main() {
         editFirstLink.click(),
       ]);
 
-      const existingHeader = await page.inputValue('textarea[name="message"]');
-      const mergedHeader = mergeHeaderMessage(existingHeader, message);
-      await submitPhpBbPost(page, { subject, message: mergedHeader, fillSubject: false });
+      await submitPhpBbPost(page, { subject, message, fillSubject: false });
 
       const headerUrl = page.url();
       console.log(`[forum] Updated first post (header): ${headerUrl}`);

@@ -57,8 +57,17 @@ body {
 .topbar-title {
   font-size: 15px;
   font-weight: 700;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar-ver {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
   white-space: nowrap;
 }
 
@@ -230,8 +239,12 @@ body {
   width: 100%;
   max-width: 430px;
   margin: 0 auto;
-  padding: 6px 0 56px;
+  padding: 2px 0 48px;
   flex: 1;
+}
+
+.mobile-panel-frame .cl-panel {
+  padding: 2px;
 }
 
 .panel-placeholder {
@@ -323,4 +336,52 @@ body {
 
 #toast.show {
   opacity: 1;
+}
+
+.btn-css-on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.css-modal-backdrop {
+  z-index: 100;
+}
+
+.css-modal-card {
+  max-width: 560px;
+}
+
+.css-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.css-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.css-editor {
+  width: 100%;
+  min-height: 220px;
+  max-height: 45vh;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.css-hint {
+  font-size: 12px;
+  color: var(--muted);
 }
