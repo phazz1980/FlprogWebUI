@@ -180,8 +180,10 @@ async function connectMqtt(device: DeviceProfile, cb: TransportCallbacks): Promi
   const unlisten = await tauri.event.listen<MqttEventPayload>('mqtt-event', (event) => {
     const ev = event.payload;
     if (ev.kind === 'connected') {
-      cb.onStatus('connected', configLoaded ? 'MQTT: на связи' : 'MQTT: ожидание /config…');
-      void sendSync(configLoaded ? 'keep' : 'all').catch(() => {});
+      // Deltas missed during a disconnect require a new baseline.
+      configLoaded = false;
+      cb.onStatus('connected', 'MQTT: ожидание /config…');
+      void sendSync('all').catch(() => {});
       window.clearInterval(keepaliveTimer);
       keepaliveTimer = window.setInterval(() => {
         void sendSync(configLoaded ? 'keep' : 'all').catch(() => {});
