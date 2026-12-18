@@ -1,0 +1,8 @@
+body.embed { overflow:hidden; }
+body.embed .ed-shell { grid-template: minmax(0,1fr) / minmax(0,1fr) !important; }
+body.embed .ed-tab-row { padding:0 275px 0 38px; min-height:37px; }
+@media(max-width:680px) { body.embed .ed-tab-row { padding-right:108px; } }
+@media(min-width:1100px) {
+  body.embed .ed-tab-row { min-height:46px; padding:0 345px 0 48px; }
+  body.embed .ed-tab { font-size:15px; height:35px; }
+}

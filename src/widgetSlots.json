@@ -1,0 +1,36 @@
+{
+  "lamp": [],
+  "button": [
+    "value"
+  ],
+  "number": [],
+  "setpoint": [
+    "value"
+  ],
+  "trend": [],
+  "switch": [
+    "value"
+  ],
+  "slider": [
+    "value"
+  ],
+  "gauge": [],
+  "tank": [],
+  "text": [],
+  "logger": [],
+  "text_input": [
+    "value"
+  ],
+  "select": [],
+  "label": [],
+  "clock": [],
+  "icon": [],
+  "shape": [],
+  "image": [],
+  "net": [
+    "ssid",
+    "password",
+    "dhcp",
+    "ip"
+  ]
+}

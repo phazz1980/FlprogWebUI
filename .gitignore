@@ -63,3 +63,6 @@ yarn-error.log*
 # Desktop portable build artifacts
 src-tauri/target/
 src-tauri/gen/
+
+/public/flprog-editor.js
+/public/flprog-editor.html

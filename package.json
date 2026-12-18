@@ -24,7 +24,8 @@
   },
   "scripts": {
     "prepare:parser": "node scripts/copy-parser.mjs",
-    "prepare:webui": "node scripts/build-webui.mjs",
+    "check:widgets": "node scripts/prepare-dashboard.mjs --check",
+    "prepare:webui": "node scripts/prepare-dashboard.mjs && node scripts/build-webui.mjs",
     "prestart": "npm run prepare:parser && npm run prepare:webui",
     "prebuild": "npm run prepare:parser && npm run prepare:webui",
     "start": "react-scripts start",

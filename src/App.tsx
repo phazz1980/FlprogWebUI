@@ -5,59 +5,17 @@ import { Panel } from './crab';
 import { buildAssembledPreviewHtml } from './assembledPreview';
 import { APP_VERSION } from './version';
 import './App.css';
+import { Workspace, DashboardInfo } from './Workspace';
 
 /** Подключаемый редактор CrabDashbord (папка public/crablogic, git-подмодуль). */
-const EDITOR_URL = `${process.env.PUBLIC_URL || ''}/crablogic/index.html?adapter=none`;
-
-function createCodeIcon(doc: Document): SVGSVGElement {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = doc.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('width', '15');
-  svg.setAttribute('height', '15');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '2');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  ['M16 18l6-6-6-6', 'M8 6l-6 6 6 6'].forEach((d) => {
-    const p = doc.createElementNS(ns, 'path');
-    p.setAttribute('d', d);
-    svg.appendChild(p);
-  });
-  return svg;
-}
-
-function createHelpIcon(doc: Document): SVGSVGElement {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = doc.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('width', '15');
-  svg.setAttribute('height', '15');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '2');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  const circle = doc.createElementNS(ns, 'circle');
-  circle.setAttribute('cx', '12');
-  circle.setAttribute('cy', '12');
-  circle.setAttribute('r', '9');
-  svg.appendChild(circle);
-  ['M9.5 9.5a2.6 2.6 0 0 1 5 1c0 1.6-2.5 2-2.5 3.5', 'M12 17.5h.01'].forEach((d) => {
-    const p = doc.createElementNS(ns, 'path');
-    p.setAttribute('d', d);
-    svg.appendChild(p);
-  });
-  return svg;
-}
+const EDITOR_URL = `${process.env.PUBLIC_URL || ''}/flprog-editor.html?adapter=none`;
 
 function App() {
   const { panel, setPanel } = useEditorStore();
 
   const [showCode, setShowCode] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
-  const [nativeToolbarMounted, setNativeToolbarMounted] = useState(false);
+  const [info, setInfo] = useState<DashboardInfo | null>(null);
   const [copyToastVisible, setCopyToastVisible] = useState(false);
   const [editorMissing, setEditorMissing] = useState(false);
   const [mqtt, setMqtt] = useState<MqttConfig>(() => {
@@ -90,8 +48,6 @@ function App() {
   const hostRef = useRef<any>(null);
   const previewBlobUrlRef = useRef<string | null>(null);
   const previewOpenedRef = useRef(false);
-  const mqttRef = useRef<MqttConfig>(mqtt);
-  mqttRef.current = mqtt;
 
   /** Свежая панель прямо из редактора (на случай, если последнее сообщение ещё не дошло). */
   const currentPanel = useCallback((): Panel | null => {
@@ -192,7 +148,6 @@ function App() {
     };
   }, []);
 
-  // Встраиваем редактор CrabDashbord и подключаем кнопку генерации кода + внешний предпросмотр
   useEffect(() => {
     const api = (window as any).CrabDashHost;
     const container = containerRef.current;
@@ -203,241 +158,14 @@ function App() {
     setEditorMissing(false);
     const host = api.mount(container, {
       url: EDITOR_URL,
-      embed: false,
-      onReady: (info: { panel?: Panel }) => setPanel(info.panel ?? null),
+      embed: true,
+      onReady: (data: DashboardInfo) => { setInfo(data); setPanel(data.panel ?? null); },
+      onSchema: (data: DashboardInfo) => setInfo(prev => ({ ...prev, ...data })),
       onChange: (p: Panel) => setPanel(p),
     });
     hostRef.current = host;
-
-    const iframe: HTMLIFrameElement = host.iframe;
-    let disposed = false;
-
-    const bindFlprogControls = () => {
-      if (disposed) return;
-      let doc: Document | null = null;
-      try {
-        doc = iframe.contentDocument;
-      } catch {
-        setNativeToolbarMounted(false);
-        return;
-      }
-      if (!doc || !doc.head || !doc.body) {
-        setNativeToolbarMounted(false);
-        return;
-      }
-
-      // Перенаправляем #bPreview на открытие собранного интерфейса во внешнем браузере
-      const nativePreviewBtn = doc.getElementById('bPreview');
-      if (nativePreviewBtn && !nativePreviewBtn.dataset.flprogBound) {
-        nativePreviewBtn.dataset.flprogBound = '1';
-        nativePreviewBtn.title = 'Открыть собранный веб-интерфейс во внешнем браузере';
-        nativePreviewBtn.addEventListener(
-          'click',
-          (e) => {
-            e.preventDefault();
-            e.stopImmediatePropagation();
-            openExternalPreview();
-          },
-          true,
-        );
-      }
-
-      // Встраиваем нативную кнопку «Код (.ino / .ubi)» в штатный слот .ed-tab-actions CrabDashbord
-      const tabActions = doc.getElementById('tabActions');
-      if (!tabActions) {
-        setNativeToolbarMounted(false);
-        return;
-      }
-
-      if (!doc.getElementById('flprogCodeStyle')) {
-        const styleEl = doc.createElement('style');
-        styleEl.id = 'flprogCodeStyle';
-        styleEl.textContent = `
-          .flprog-code-btn {
-            display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px;
-            border-radius: 7px; border: 1px solid var(--e-accent); background: var(--e-accent);
-            color: #ffffff; font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
-            transition: background-color .12s, border-color .12s;
-          }
-          .flprog-code-btn:hover { background: #1e40af; border-color: #1e40af; }
-          .flprog-help-btn {
-            display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px;
-            border-radius: 7px; border: 1px solid var(--e-line, #d3dce8); background: var(--e-surface, #ffffff);
-            color: var(--e-text, #1e293b); font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap;
-            transition: background-color .12s, border-color .12s, color .12s;
-          }
-          .flprog-help-btn:hover { background: var(--e-card, #eef3fb); border-color: var(--e-accent, #1d4ed8); color: var(--e-accent, #1d4ed8); }
-          .flprog-ver-badge {
-            display: inline-flex; align-items: center; height: 28px; padding: 0 6px;
-            font-size: 11.5px; font-weight: 600; color: var(--e-muted, #64748b); white-space: nowrap;
-          }
-        `;
-        doc.head.appendChild(styleEl);
-      }
-
-      const toggleRight = doc.getElementById('bToggleRight');
-      const insertBeforeRight = (el: HTMLElement) => {
-        if (toggleRight && toggleRight.parentElement === tabActions) {
-          tabActions.insertBefore(el, toggleRight);
-        } else {
-          tabActions.appendChild(el);
-        }
-      };
-
-      if (!doc.getElementById('flprogCodeBtn')) {
-        const codeBtn = doc.createElement('button');
-        codeBtn.type = 'button';
-        codeBtn.id = 'flprogCodeBtn';
-        codeBtn.className = 'flprog-code-btn';
-        codeBtn.title = 'Сгенерировать скетч .ino или блок FLProg .ubi по текущей панели';
-        codeBtn.appendChild(createCodeIcon(doc));
-        codeBtn.appendChild(doc.createTextNode('Код (.ino / .ubi)'));
-        codeBtn.addEventListener('click', () => setShowCode(true));
-        insertBeforeRight(codeBtn);
-      }
-
-      if (!doc.getElementById('flprogHelpBtn')) {
-        const helpBtn = doc.createElement('button');
-        helpBtn.type = 'button';
-        helpBtn.id = 'flprogHelpBtn';
-        helpBtn.className = 'flprog-help-btn';
-        helpBtn.title = 'Справка по работе с FlprogWebUI';
-        helpBtn.appendChild(createHelpIcon(doc));
-        helpBtn.appendChild(doc.createTextNode('Справка'));
-        helpBtn.addEventListener('click', () => setShowHelp(true));
-        insertBeforeRight(helpBtn);
-      }
-
-      if (!doc.getElementById('flprogVersionBadge')) {
-        const verEl = doc.createElement('span');
-        verEl.id = 'flprogVersionBadge';
-        verEl.className = 'flprog-ver-badge';
-        verEl.textContent = `v${APP_VERSION}`;
-        insertBeforeRight(verEl);
-      }
-
-      // Встраиваем секцию опционального MQTT в левую панель редактора (.ed-left-body)
-      const leftBody = doc.querySelector('.ed-left-body');
-      if (leftBody && !doc.getElementById('flprogMqttCard')) {
-        const d = doc;
-        const cur = mqttRef.current;
-        const details = d.createElement('details');
-        details.id = 'flprogMqttCard';
-        details.className = 'ed-card';
-        details.open = Boolean(cur.enabled);
-
-        const summary = d.createElement('summary');
-        summary.className = 'ed-card-h';
-        const sumSpan = d.createElement('span');
-        sumSpan.textContent = 'MQTT (удалённый доступ)';
-        summary.appendChild(sumSpan);
-        details.appendChild(summary);
-
-        const body = d.createElement('div');
-        body.className = 'ed-card-b';
-
-        const swLabel = d.createElement('label');
-        swLabel.className = 'ed-swfield';
-        const swText = d.createElement('span');
-        swText.className = 'ed-fl';
-        swText.textContent = 'Включить MQTT';
-        const swIn = d.createElement('input');
-        swIn.type = 'checkbox';
-        swIn.id = 'flprogMqttEnabled';
-        swIn.className = 'ed-swin';
-        swIn.checked = Boolean(cur.enabled);
-        const swTrack = d.createElement('span');
-        swTrack.className = 'ed-sw';
-        swLabel.append(swText, swIn, swTrack);
-        body.appendChild(swLabel);
-
-        const fieldsWrap = d.createElement('div');
-        fieldsWrap.id = 'flprogMqttFields';
-        fieldsWrap.style.display = cur.enabled ? 'flex' : 'none';
-        fieldsWrap.style.flexDirection = 'column';
-        fieldsWrap.style.gap = '6px';
-
-        const addField = (
-          id: string,
-          label: string,
-          type: string,
-          value: string,
-          placeholder: string,
-          onInput: (val: string) => void,
-        ) => {
-          const fl = d.createElement('label');
-          fl.className = 'ed-f';
-          const sp = d.createElement('span');
-          sp.className = 'ed-fl';
-          sp.textContent = label;
-          const inp = d.createElement('input');
-          inp.id = id;
-          inp.type = type;
-          inp.value = value;
-          inp.placeholder = placeholder;
-          inp.autocomplete = 'off';
-          if (type === 'number') {
-            inp.min = '1';
-            inp.max = '65535';
-          }
-          inp.addEventListener('input', () => onInput(inp.value));
-          fl.append(sp, inp);
-          fieldsWrap.appendChild(fl);
-        };
-
-        addField('flprogMqttHost', 'Брокер', 'text', cur.host || '', 'broker.hivemq.com или IP', (val) =>
-          setMqtt((m) => ({ ...m, host: val })),
-        );
-        addField('flprogMqttPort', 'Порт', 'number', String(cur.port || 1883), '1883', (val) =>
-          setMqtt((m) => ({ ...m, port: Number(val) || 1883 })),
-        );
-        addField('flprogMqttDeviceId', 'Device ID', 'text', cur.deviceId || '', 'esp_webui_1', (val) =>
-          setMqtt((m) => ({ ...m, deviceId: val })),
-        );
-        addField('flprogMqttPrefix', 'Префикс', 'text', cur.prefix || '', 'flprog/webui', (val) =>
-          setMqtt((m) => ({ ...m, prefix: val })),
-        );
-        addField('flprogMqttUser', 'Логин', 'text', cur.username || '', 'необязательно', (val) =>
-          setMqtt((m) => ({ ...m, username: val })),
-        );
-        addField('flprogMqttPass', 'Пароль', 'password', cur.password || '', 'необязательно', (val) =>
-          setMqtt((m) => ({ ...m, password: val })),
-        );
-
-        swIn.addEventListener('change', () => {
-          const checked = swIn.checked;
-          fieldsWrap.style.display = checked ? 'flex' : 'none';
-          if (checked) details.open = true;
-          setMqtt((m) => ({ ...m, enabled: checked }));
-        });
-
-        body.appendChild(fieldsWrap);
-        details.appendChild(body);
-
-        const firstCard = leftBody.querySelector('details.ed-card');
-        if (firstCard && firstCard.nextSibling) {
-          leftBody.insertBefore(details, firstCard.nextSibling);
-        } else {
-          leftBody.appendChild(details);
-        }
-      }
-
-      setNativeToolbarMounted(true);
-    };
-
-    iframe.addEventListener('load', bindFlprogControls);
-    if (iframe.contentDocument?.readyState === 'complete') {
-      bindFlprogControls();
-    }
-
-    return () => {
-      disposed = true;
-      iframe.removeEventListener('load', bindFlprogControls);
-      host.destroy();
-      hostRef.current = null;
-      setNativeToolbarMounted(false);
-    };
-  }, [setPanel, openExternalPreview]);
+    return () => { host.destroy(); hostRef.current = null; };
+  }, [setPanel]);
 
   const fallbackCopy = (text: string) => {
     const ta = document.createElement('textarea');
@@ -561,27 +289,7 @@ function App() {
 
   return (
     <div className="App app-root">
-      <div className="canvas-container editor-pane">
-        {!nativeToolbarMounted && (
-          <div className="editor-toolbar">
-            <button
-              type="button"
-              className="generate-code-btn"
-              onClick={() => setShowCode(true)}
-              title="Сгенерировать скетч .ino или блок FLProg .ubi"
-            >
-              Код (.ino / .ubi)
-            </button>
-            <button
-              type="button"
-              className="help-toolbar-btn"
-              onClick={() => setShowHelp(true)}
-              title="Справка по работе с FlprogWebUI"
-            >
-              Справка
-            </button>
-          </div>
-        )}
+      <Workspace mqtt={mqtt} setMqtt={setMqtt} help={() => setShowHelp(true)} info={info} panel={panel} host={hostRef} preview={openExternalPreview} code={() => setShowCode(true)}>
         <div className="editor-frame" ref={containerRef}>
           {editorMissing && (
             <div className="editor-missing">
@@ -591,7 +299,7 @@ function App() {
             </div>
           )}
         </div>
-      </div>
+      </Workspace>
 
       {showCode && (
         <div className="code-modal-backdrop" role="dialog" aria-label="Код прошивки">
@@ -666,7 +374,8 @@ function App() {
                 <h4>Порядок работы</h4>
                 <ol>
                   <li>Соберите панель: добавляйте страницы, карточки и виджеты из правой панели (или через ПКМ на холсте).</li>
-                  <li>Настройте виджеты и теги в левой панели — теги создаются и удаляются вместе с привязанными виджетами.</li>
+                  <li>Дважды щёлкните по виджету, чтобы настроить его свойства и привязку тегов. Для выпадающего списка задайте пункты в формате «0=Выкл; 1=Авто».</li>
+                  <li>Кнопка «Включить симуляцию» запускает просмотр с данными. Выключите симуляцию, чтобы вернуться к редактированию.</li>
                   <li>
                     Проверьте панель через кнопку предпросмотра (↗) — интерфейс откроется в браузере с живой
                     симуляцией и будет обновляться при правках.

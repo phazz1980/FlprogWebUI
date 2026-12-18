@@ -1,3 +1,4 @@
+import slots from './widgetSlots.json';
 /** Модель панели CrabDashbord (CrabLogic Widgets) и связь «тег панели -> переменная МК». */
 
 export interface PanelTag {
@@ -67,14 +68,7 @@ export const tagCType = (tag: PanelTag): CType => {
 };
 
 /** Слоты виджетов ввода (writable в манифесте CrabDashbord): виджет пишет в тег по этим ключам bind. */
-const INPUT_SLOTS: Record<string, string[]> = {
-  button: ['value'],
-  switch: ['value'],
-  slider: ['value'],
-  setpoint: ['value'],
-  text_input: ['value'],
-  net: ['ssid', 'password', 'dhcp', 'ip'],
-};
+const INPUT_SLOTS: Record<string, string[]> = slots;
 
 /** Тег без записи, привязанный только к входам виджетов ввода: такой виджет отключён, вход блока не нужен. */
 const isDeadInputTag = (panel: Panel, name: string): boolean => {

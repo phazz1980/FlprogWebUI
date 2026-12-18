@@ -194,3 +194,16 @@ describe('optional MQTT in generateArduinoCode', () => {
     );
   });
 });
+
+describe('select bindings', () => {
+  test.each(['number', 'string'] as const)('keeps %s read and write bindings', type => {
+    const p: Panel = { tags: [{ name: 'Mode', type }], widgets: [
+      { id: 'mode', type: 'select', bind: { value: 'Mode' }, props: { options: '0=Off; 1=On' } }
+    ] };
+    const ctype = type === 'string' ? 'String' : 'float';
+    expect(tagVars(p)).toMatchObject([{ ident: 'Mode', ctype, writable: false }]);
+    p.tags[0].writable = true;
+    expect(tagVars(p)).toMatchObject([{ ident: 'Mode', ctype, writable: true }]);
+    expect(generateArduinoCode(p)).toContain('0=Off; 1=On');
+  });
+});
