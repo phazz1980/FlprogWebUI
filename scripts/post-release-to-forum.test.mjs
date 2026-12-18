@@ -1,63 +1,46 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatForumPost, formatProgramDescription } from './post-release-to-forum.mjs';
+import {
+  formatForumPost,
+  formatReleaseLabel,
+  formatShortReply,
+  normalizeTopicFirstPageUrl,
+} from './post-release-to-forum.mjs';
 
-test('formatProgramDescription injects repository into screenshot URLs', () => {
-  const desc = formatProgramDescription('custom/repo');
-  assert.match(desc, /\[size=130\]\[b\]FlprogWebUI\[\/b\]\[\/size\]/);
-  assert.match(desc, /https:\/\/raw\.githubusercontent\.com\/custom\/repo\/master\/docs\/screenshots\/editor\.png/);
-  assert.match(desc, /https:\/\/raw\.githubusercontent\.com\/custom\/repo\/master\/docs\/screenshots\/preview\.png/);
+const homepage = 'https://github.com/phazz1980/FlprogWebUI/releases/tag/v0.1.3';
+const forumHeader = 'https://forum.flprog.ru/viewtopic.php?t=12#p34';
+
+test('release label includes name and tag without duplicating a displayed tag', () => {
+  assert.equal(formatReleaseLabel({ name: 'Flprog Web UI', tag_name: 'v0.1.3' }), 'Flprog Web UI (v0.1.3)');
+  assert.equal(formatReleaseLabel({ name: 'Flprog Web UI v0.1.3', tag_name: 'v0.1.3' }), 'Flprog Web UI v0.1.3');
+  assert.equal(formatReleaseLabel({ name: ' ', tag_name: ' v0.1.3 ' }), 'v0.1.3');
+  assert.equal(formatReleaseLabel(), 'Новый релиз');
 });
 
-test('formatForumPost places description and screenshots before release changelog and links', () => {
-  const { subject, message } = formatForumPost(
-    {
-      name: 'v0.1.3',
-      tag_name: 'v0.1.3',
-      body: '### Изменения\n- Добавлена справка',
-      assets: [
-        {
-          name: 'FlprogWebUI.exe',
-          size: 10 * 1024 * 1024,
-          browser_download_url: 'https://github.com/phazz1980/FlprogWebUI/releases/download/v0.1.3/FlprogWebUI.exe',
-        },
-      ],
-      html_url: 'https://github.com/phazz1980/FlprogWebUI/releases/tag/v0.1.3',
-    },
-    { repo: 'phazz1980/FlprogWebUI' },
-  );
-
-  assert.equal(subject, 'v0.1.3');
-
-  const descIdx = message.indexOf('[size=130][b]FlprogWebUI[/b][/size]');
-  const img1Idx = message.indexOf(
-    '[img]https://raw.githubusercontent.com/phazz1980/FlprogWebUI/master/docs/screenshots/editor.png[/img]',
-  );
-  const img2Idx = message.indexOf(
-    '[img]https://raw.githubusercontent.com/phazz1980/FlprogWebUI/master/docs/screenshots/preview.png[/img]',
-  );
-  const relIdx = message.indexOf('[size=120][b]Вышел релиз v0.1.3[/b][/size]');
-  const bodyIdx = message.indexOf('[*]Добавлена справка');
-  const dlIdx = message.indexOf('[b]Файлы для скачивания:[/b]');
-
-  assert.ok(descIdx === 0);
-  assert.ok(img1Idx > descIdx);
-  assert.ok(img2Idx > img1Idx);
-  assert.ok(relIdx > img2Idx);
-  assert.ok(bodyIdx > relIdx);
-  assert.ok(dlIdx > bodyIdx);
+test('header post includes the release body, download, and GitHub link', () => {
+  const { subject, message } = formatForumPost({
+    name: 'Flprog Web UI',
+    tag_name: 'v0.1.3',
+    body: '### Изменения\n- Исправлен экспорт',
+    assets: [{ name: 'FlprogWebUI.exe', browser_download_url: 'https://example.test/FlprogWebUI.exe' }],
+    html_url: homepage,
+  });
+  assert.equal(subject, 'Flprog Web UI (v0.1.3)');
+  assert.ok(message.startsWith('[size=120][b]Flprog Web UI (v0.1.3)[/b][/size]'));
+  assert.ok(message.includes('[*]Исправлен экспорт'));
+  assert.ok(message.includes('[url=https://example.test/FlprogWebUI.exe]FlprogWebUI.exe[/url]'));
+  assert.ok(message.endsWith('[url=' + homepage + ']Страница релиза на GitHub[/url]'));
 });
 
-test('formatForumPost falls back to CHANGELOG.md when release body is empty or only Full Changelog', () => {
-  for (const body of ['', '**Full Changelog**: https://github.com/phazz1980/FlprogWebUI/compare/v0.1.1...v0.1.2']) {
-    const { message } = formatForumPost({
-      name: 'v0.1.2',
-      tag_name: 'v0.1.2',
-      body,
-    });
-    const relIdx = message.indexOf('[size=120][b]Вышел релиз v0.1.2[/b][/size]');
-    const changelogIdx = message.indexOf('Портативная офлайн-сборка FlprogWebUI v0.1.2');
-    assert.ok(relIdx > 0);
-    assert.ok(changelogIdx > relIdx);
-  }
+test('short reply points to the edited forum header, or to GitHub when unavailable', () => {
+  const release = { tag_name: 'v0.1.3', html_url: homepage };
+  assert.ok(formatShortReply(release, forumHeader).includes('[url=' + forumHeader + ']в шапке темы[/url]'));
+  assert.ok(formatShortReply(release).includes('[url=' + homepage + ']на GitHub[/url]'));
+});
+
+test('topic header lookup removes pagination and session identifiers', () => {
+  assert.equal(
+    normalizeTopicFirstPageUrl('https://forum.flprog.ru/viewtopic.php?f=2&t=12&start=25&p=34&sid=secret#p34'),
+    'https://forum.flprog.ru/viewtopic.php?f=2&t=12',
+  );
 });
