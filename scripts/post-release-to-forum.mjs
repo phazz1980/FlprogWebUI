@@ -80,7 +80,24 @@ export function formatReleaseLabel(release) {
   return name || tag || 'Новый релиз';
 }
 
-export function formatForumPost(release) {
+function androidAssets(release) {
+  return (Array.isArray(release?.assets) ? release.assets : []).filter(
+    (asset) => /\.apk$/i.test(asset.name || '') && asset.browser_download_url && (!asset.state || asset.state === 'uploaded'),
+  );
+}
+
+// Use the latest already published stable Android build when this release has no APK.
+export function fallbackAndroidRelease(release, history = []) {
+  if (androidAssets(release).length) return null;
+  const currentDate = Date.parse(release?.published_at || '');
+  return history.filter((item) =>
+    item.tag_name !== release?.tag_name && !item.draft && !item.prerelease &&
+    androidAssets(item).length > 0 && Number.isFinite(Date.parse(item.published_at || '')) &&
+    (!Number.isFinite(currentDate) || Date.parse(item.published_at) <= currentDate),
+  ).sort((a,b) => Date.parse(b.published_at) - Date.parse(a.published_at))[0] || null;
+}
+
+export function formatForumPost(release, previousAndroidRelease = null) {
   const label = formatReleaseLabel(release);
   const parts = [`[size=120][b]${label}[/b][/size]`];
 
@@ -95,6 +112,15 @@ export function formatForumPost(release) {
     for (const a of assets) {
       const mb = typeof a.size === 'number' ? ` (${(a.size / (1024 * 1024)).toFixed(1)} МБ)` : '';
       parts.push(`[*][url=${a.browser_download_url}]${a.name}[/url]${mb}`);
+    }
+    parts.push('[/list]');
+  }
+
+  const fallback = fallbackAndroidRelease(release, previousAndroidRelease ? [previousAndroidRelease] : []);
+  if (fallback) {
+    parts.push('', `[b]Android (последняя доступная версия ${fallback.tag_name}, без обновления):[/b]`, '[list]');
+    for (const a of androidAssets(fallback)) {
+      parts.push(`[*][url=${a.browser_download_url}]${a.name}[/url]`);
     }
     parts.push('[/list]');
   }
@@ -165,6 +191,23 @@ async function resolveRelease() {
   return res.json();
 }
 
+async function resolvePreviousAndroidRelease(release) {
+  if (androidAssets(release).length) return null;
+  const repo = process.env.GITHUB_REPOSITORY;
+  if (!repo) throw new Error('GITHUB_REPOSITORY is required to preserve Android downloads.');
+  const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'FlprogWebUI-Forum-Publisher' };
+  if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  const history = [];
+  for (let page = 1; ; page++) {
+    const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}`, { headers });
+    if (!res.ok) throw new Error(`Failed to check previous Android releases (${res.status})`);
+    const releases = await res.json();
+    history.push(...releases);
+    if (releases.length < 100) break;
+  }
+  return fallbackAndroidRelease(release, history);
+}
+
 async function assertNoCaptcha(page, stageLabel) {
   const hasCaptcha = await page.evaluate(() => {
     return Boolean(
@@ -219,7 +262,8 @@ async function main() {
   }
 
   const release = await resolveRelease();
-  const { subject, message } = formatForumPost(release);
+  const previousAndroidRelease = await resolvePreviousAndroidRelease(release);
+  const { subject, message } = formatForumPost(release, previousAndroidRelease);
 
   const { chromium } = await import('playwright');
   const browser = await chromium.launch({ headless: true });
