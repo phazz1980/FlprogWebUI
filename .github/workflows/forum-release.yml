@@ -52,9 +52,9 @@ jobs:
         if: steps.check.outputs.configured == 'true'
         run: |
           npm install --no-save --no-audit --no-fund playwright
-          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
-            npx playwright install chromium
-          fi
+          # A restored cache may contain Chromium for a different Playwright version.
+          # The installer skips existing matching binaries automatically.
+          npx playwright install chromium
 
       - name: Publish release post to forum.flprog.ru
         if: steps.check.outputs.configured == 'true'
