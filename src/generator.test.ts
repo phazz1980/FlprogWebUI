@@ -1,4 +1,4 @@
-import { encodeUtf16LeWithBom, generateArduinoCode, generateUbiDescription } from './generator';
+import { encodeUtf16LeWithBom, generateArduinoCode, generateUbiDescription, generateClientPanel } from './generator';
 import { sanitizeIdent, tagVars, Panel } from './crab';
 
 const panel = (tags: any[]): Panel => ({ version: 1, title: 'T', tags, widgets: [] });
@@ -206,4 +206,49 @@ describe('select bindings', () => {
     expect(tagVars(p)).toMatchObject([{ ident: 'Mode', ctype, writable: true }]);
     expect(generateArduinoCode(p)).toContain('0=Off; 1=On');
   });
+});
+
+describe('USB firmware modes', () => {
+  const p = panel([
+    { name: 'Relay', type: 'bool', writable:true },
+    { name: 'Target', type: 'number', writable:true, cType:'int' },
+    { name: 'Float', type: 'number', writable:true },
+    { name: 'Text', type: 'string', writable:true },
+    { name: 'ReadOnly', type: 'number' },
+  ]);
+  test('disabled by default; USB-only has no network dependencies', () => {
+    expect(generateArduinoCode(p)).not.toContain('FWUI1 ');
+    const code = generateArduinoCode(p, { usb:'only', mqtt:{enabled:true, host:'broker', port:1883} });
+    expect(code).toContain('Serial.begin(115200)');
+    expect(code).toContain('FWUI1 ');
+    expect(code).toContain('pgm_read_byte(config_json + i)');
+    expect(code).not.toContain('flprogWebServer');
+    expect(code).not.toContain('PubSubClient');
+    expect(code).not.toContain('index_html_gz');
+    expect(code).toContain('static char _usbLine[256]');
+  });
+  test('alongside mode keeps HTTP and MQTT; only writable tags accept SET', () => {
+    const code = generateArduinoCode(p, { usb:'alongside', mqtt:{enabled:true, host:'broker', port:1883} });
+    expect(code).toContain('flprogWebServer');
+    expect(code).toContain('PubSubClient');
+    expect(code).toContain('_usbLoop();');
+    expect(code).toContain('strcmp(name, "Relay")');
+    expect(code).toContain('Target_out = (int)n');
+    expect(code).toContain('Float_out = n');
+    expect(code).toContain('Text_out = value');
+    expect(code).not.toContain('strcmp(name, "ReadOnly")');
+    expect(code).toContain('Serial.print(String(ReadOnly).c_str())');
+    expect(generateUbiDescription(p,{usb:'only'})).toContain('USB: 115200');
+  });
+});
+
+test('manual USB panel omits flash configuration and exports matching contract', () => {
+  const p = panel([{name:'Relay',type:'bool',writable:true}]);
+  const code = generateArduinoCode(p,{usb:'only',usbManualPanel:true});
+  const file = JSON.parse(generateClientPanel(p));
+  expect(code).not.toContain('config_json');
+  expect(code).toContain('panel file required');
+  expect(code).toContain('FLPROG '+file.__usbSignature);
+  expect(file.__tagMap).toEqual({Relay:'Relay'});
+  expect(JSON.parse(generateClientPanel(panel([{name:'Relay',type:'number',writable:true}]))).__usbSignature).not.toEqual(file.__usbSignature);
 });

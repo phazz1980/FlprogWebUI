@@ -385,3 +385,5 @@ body {
   font-size: 12px;
   color: var(--muted);
 }
+
+#usbPortField[hidden], #usbPanelFile[hidden], #networkFields[hidden] { display: none !important; }

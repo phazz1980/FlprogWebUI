@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useEditorStore } from './store';
-import { encodeUtf16LeWithBom, generateArduinoCode, generateUbiDescription, MqttConfig } from './generator';
+import { encodeUtf16LeWithBom, generateArduinoCode, generateUbiDescription, generateClientPanel, MqttConfig } from './generator';
 import { Panel } from './crab';
 import { buildAssembledPreviewHtml } from './assembledPreview';
 import { APP_VERSION } from './version';
 import './App.css';
 import { Workspace, DashboardInfo } from './Workspace';
+import type { UsbMode } from './usbGenerator';
 
 /** Подключаемый редактор CrabDashbord (папка public/crablogic, git-подмодуль). */
 const EDITOR_URL = `${process.env.PUBLIC_URL || ''}/flprog-editor.html?adapter=none`;
@@ -18,6 +19,12 @@ function App() {
   const [info, setInfo] = useState<DashboardInfo | null>(null);
   const [copyToastVisible, setCopyToastVisible] = useState(false);
   const [editorMissing, setEditorMissing] = useState(false);
+  const [usb, setUsb] = useState<UsbMode>(() => {
+    try { const v = localStorage.getItem('flprog_webui_usb'); return v === 'only' || v === 'alongside' ? v : 'off'; } catch { return 'off'; }
+  });
+  useEffect(() => { try { localStorage.setItem('flprog_webui_usb', usb); } catch {} }, [usb]);
+  const [usbManualPanel, setUsbManualPanel] = useState(() => { try { return localStorage.getItem('flprog_usb_manual_panel') === 'true'; } catch { return false; } });
+  useEffect(() => { try { localStorage.setItem('flprog_usb_manual_panel', String(usbManualPanel)); } catch {} }, [usbManualPanel]);
   const [mqtt, setMqtt] = useState<MqttConfig>(() => {
     try {
       const saved = localStorage.getItem('flprog_webui_mqtt');
@@ -229,7 +236,7 @@ function App() {
     try {
       const stamp = getCreationStamp();
       const baseName = `Flprog_WebUI_${stamp}`;
-      const code = generateArduinoCode(currentPanel(), { mqtt });
+      const code = generateArduinoCode(currentPanel(), { mqtt, usb, usbManualPanel });
       await saveGeneratedFile(`${baseName}.ino`, code, 'text/plain;charset=utf-8');
     } catch (error: any) {
       console.error('INO save error', error);
@@ -252,8 +259,8 @@ function App() {
       const stamp = getCreationStamp();
       const blockName = `Flprog_WebUI_${stamp}`;
       const panelSnapshot = currentPanel();
-      const inoCode = generateArduinoCode(panelSnapshot, { mqtt });
-      const description = generateUbiDescription(panelSnapshot, { mqtt });
+      const inoCode = generateArduinoCode(panelSnapshot, { mqtt, usb, usbManualPanel });
+      const description = generateUbiDescription(panelSnapshot, { mqtt, usb, usbManualPanel });
       const parsed = parserApi.parseArduinoCode(inoCode);
       const setupCode = parserApi.extractFunctionBody(inoCode, 'setup');
       const loopCode = parserApi.extractFunctionBody(inoCode, 'loop');
@@ -284,12 +291,12 @@ function App() {
 
   const code = useMemo(() => {
     if (!showCode) return '';
-    return generateArduinoCode(currentPanel() ?? panel, { mqtt });
-  }, [showCode, panel, currentPanel, mqtt]);
+    return generateArduinoCode(currentPanel() ?? panel, { mqtt, usb, usbManualPanel });
+  }, [showCode, panel, currentPanel, mqtt, usb, usbManualPanel]);
 
   return (
     <div className="App app-root">
-      <Workspace mqtt={mqtt} setMqtt={setMqtt} help={() => setShowHelp(true)} info={info} panel={panel} host={hostRef} preview={openExternalPreview} code={() => setShowCode(true)}>
+      <Workspace mqtt={mqtt} setMqtt={setMqtt} usb={usb} setUsb={setUsb} usbManualPanel={usbManualPanel} setUsbManualPanel={setUsbManualPanel} help={() => setShowHelp(true)} info={info} panel={panel} host={hostRef} preview={openExternalPreview} code={() => setShowCode(true)}>
         <div className="editor-frame" ref={containerRef}>
           {editorMissing && (
             <div className="editor-missing">
@@ -315,6 +322,7 @@ function App() {
               <button type="button" onClick={handleGenerateCode} className="code-btn code-btn-ino">
                 Скачать .ino
               </button>
+              {usb !== 'off' && <button type="button" className="code-btn code-btn-json" onClick={() => void saveGeneratedFile('panel-client.json', generateClientPanel(currentPanel()), 'application/json').catch(e => alert(String(e)))}>Панель для клиента (.json)</button>}
               <button type="button" onClick={handleGenerateUbiBlock} className="code-btn code-btn-ubi">
                 Получить блок (.ubi)
               </button>

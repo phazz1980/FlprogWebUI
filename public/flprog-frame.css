@@ -6,3 +6,5 @@ body.embed .ed-tab-row { padding:0 275px 0 38px; min-height:37px; }
   body.embed .ed-tab-row { min-height:46px; padding:0 345px 0 48px; }
   body.embed .ed-tab { font-size:15px; height:35px; }
 }
+
+body.embed .cl-edit .cl-grid { background-size: calc(var(--cl-cell) / 2) calc(var(--cl-cell) / 2); }

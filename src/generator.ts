@@ -1,5 +1,6 @@
 import { Panel, TagVar, tagVars } from './crab';
 import { WEBUI_HTML_GZ, WEBUI_HTML_GZ_LEN } from './webuiHtml';
+import { UsbMode, usbCode, usbSignature } from './usbGenerator';
 
 const escapeCppString = (value: string): string =>
   (value ?? '')
@@ -22,6 +23,8 @@ export interface MqttConfig {
 
 export interface GenerateOptions {
   mqtt?: MqttConfig;
+  usb?: UsbMode;
+  usbManualPanel?: boolean;
 }
 
 const DEFAULT_MQTT: MqttConfig = {
@@ -59,14 +62,17 @@ const normalizeMqtt = (mqtt?: MqttConfig): MqttConfig => {
  */
 export const generateArduinoCode = (panel: Panel | null | undefined, options?: GenerateOptions): string => {
   const mqtt = normalizeMqtt(options?.mqtt);
-  const mqttEnabled = mqtt.enabled && mqtt.host.length > 0;
+  const usb = options?.usb ?? 'off';
+  const usbEnabled = usb !== 'off';
+  const mqttEnabled = usb !== 'only' && mqtt.enabled && mqtt.host.length > 0;
   const vars: TagVar[] = tagVars(panel);
   const tagMap: Record<string, string> = {};
   vars.forEach((v) => {
     tagMap[v.ident] = v.tag.name;
   });
   const basePanel = panel ?? { version: 1, tags: [], widgets: [] };
-  const rawConfigJson = escapeJsonNonAscii(JSON.stringify({ ...basePanel, __tagMap: tagMap }));
+  const signature = usbSignature(vars);
+  const rawConfigJson = escapeJsonNonAscii(JSON.stringify({ ...basePanel, __tagMap: tagMap, ...(usbEnabled ? { __usbSignature: signature } : {}) }));
   const configJson = rawConfigJson.includes(')rawliteral')
     ? rawConfigJson.replace(/\)rawliteral/g, '\\u0029rawliteral')
     : rawConfigJson;
@@ -338,9 +344,26 @@ void _mqttLoop() {
 `
     : '';
 
+  const manual = usb === 'only' && options?.usbManualPanel === true;
+  const usbHelpers = usbEnabled ? usbCode(vars, stateEntries, signature, !manual) : '';
+  if (usb === 'only') return `/* @once */
+#include <Arduino.h>
+#include <errno.h>
+#include <limits.h>
+${manual ? '' : `const char config_json[] PROGMEM = R"rawliteral(\n${configJson}\n)rawliteral";`}
+${globalVars}
+${soundVar ? '' : 'bool sound_enabled; // in\n'}${notifyVar ? '' : 'String ui_message; // in\n'}
+void _usbLoop();
+void setup() {
+  Serial.begin(115200);
+}
+void loop() {
+${loopSound}  _usbLoop();
+}
+${usbHelpers}`;
   return `/* @once */
 #include "flprogWebServer.h"
-${mqttInclude}
+${mqttInclude}${usbEnabled ? '#include <errno.h>\n#include <limits.h>\n' : ''}
 int port=80; //par
 FLProgWebServer WebServer(&FLPROG_WIFI_INTERFACE1, port);
 
@@ -352,6 +375,7 @@ void handleState(FLProgWebServer *server);
 void handlePing(FLProgWebServer *server);
 void handle404(FLProgWebServer *server);
 ${mqttDecls}
+${usbEnabled ? 'void _usbLoop();' : ''}
 
 const char config_json[] PROGMEM =
 R"rawliteral(
@@ -381,7 +405,7 @@ void loop() {
     WebServer.pool();
   }
 
-${loopSound}${mqttLoopCall}}
+${loopSound}${mqttLoopCall}${usbEnabled ? '  _usbLoop();\n' : ''}}
 
 void handleRoot(FLProgWebServer *server) {
   const size_t len = ${WEBUI_HTML_GZ_LEN};
@@ -489,8 +513,13 @@ void handle404(FLProgWebServer *server) {
     "</body></html>"
   );
 }
-${mqttHelpers}`;
+${mqttHelpers}${usbHelpers}`;
 };
+
+export function generateClientPanel(panel: Panel | null | undefined): string {
+  const vars = tagVars(panel);
+  return JSON.stringify({ ...(panel ?? {version:1,tags:[],widgets:[]}), __tagMap: Object.fromEntries(vars.map(v => [v.ident,v.tag.name])), __usbSignature: usbSignature(vars) }, null, 2);
+}
 
 const findWidgetLabel = (panel: Panel | null | undefined, tagName: string): string => {
   const widgets = Array.isArray(panel?.widgets) ? panel!.widgets : [];
@@ -511,15 +540,16 @@ export const generateUbiDescription = (panel: Panel | null | undefined, options?
   const title = panel?.title ? `Панель: ${panel.title}` : 'Панель: WebUI';
   const mqtt = normalizeMqtt(options?.mqtt);
   const mqttLine =
-    mqtt.enabled && mqtt.host.length > 0
+    options?.usb !== 'only' && mqtt.enabled && mqtt.host.length > 0
       ? `\nMQTT: ${mqtt.host}:${mqtt.port} (${mqtt.prefix}/${mqtt.deviceId})`
       : '';
-  if (!vars.length) return `${title}${mqttLine}\nТеги: нет`;
+  const usbLine = options?.usb && options.usb !== 'off' ? '\nUSB: 115200 бод' : '';
+  if (!vars.length) return `${title}${mqttLine}${usbLine}\nТеги: нет`;
   const lines = vars.map((v) => {
     const label = findWidgetLabel(panel, v.tag.name);
     return `- ${v.tag.name} (${v.ctype})${label ? ` -> ${label}` : ''}`;
   });
-  return `${title}${mqttLine}\nТеги:\n${lines.join('\n')}`;
+  return `${title}${mqttLine}${usbLine}\nТеги:\n${lines.join('\n')}`;
 };
 
 /** Кодирует строку в UTF-16LE с BOM (0xFF 0xFE), как ожидает FLProg для файлов .ubi. */

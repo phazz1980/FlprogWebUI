@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FilePlus, FolderOpen, Save, Undo2, Redo2, PanelLeft, PanelRight, Monitor, Tablet, Smartphone, Moon, Sun, ExternalLink, Code, CircleHelp, X } from 'lucide-react';
 import type { MqttConfig } from './generator';
+import type { UsbMode } from './usbGenerator';
 import { Panel } from './crab';
 import './Workspace.css';
 import { APP_VERSION } from './version';
@@ -47,11 +48,11 @@ function Field({ def, value, save }: { def: FieldDef; value: any; save: (v: any)
 }
 
 interface Props {
-  mqtt: MqttConfig; setMqtt: React.Dispatch<React.SetStateAction<MqttConfig>>; help: () => void;
+  mqtt: MqttConfig; setMqtt: React.Dispatch<React.SetStateAction<MqttConfig>>; usb: UsbMode; setUsb: (mode: UsbMode) => void; usbManualPanel: boolean; setUsbManualPanel: (value: boolean) => void; help: () => void;
   host: React.RefObject<any>; info: DashboardInfo | null; panel: Panel | null;
   preview: () => void; code: () => void; children: React.ReactNode;
 }
-export function Workspace({ mqtt, setMqtt, help, host, info, panel, preview, code, children }: Props) {
+export function Workspace({ mqtt, setMqtt, usb, setUsb, usbManualPanel, setUsbManualPanel, help, host, info, panel, preview, code, children }: Props) {
   const [check, setCheck] = useState(false);
   const [width, setWidth] = useState('desktop');
   const [status, setStatus] = useState('');
@@ -125,11 +126,24 @@ export function Workspace({ mqtt, setMqtt, help, host, info, panel, preview, cod
               save={v => host.current.setPageProps({ [d.key]: v })} />)}
           </details>
           <details>
+            <summary>USB (локальное управление)</summary>
+            <label className="fp-field">
+              <span>Режим прошивки</span>
+              <select value={usb} onChange={e => setUsb(e.target.value as UsbMode)}>
+                <option value="off">Без USB</option>
+                <option value="alongside">USB + сеть</option>
+                <option value="only">Только USB</option>
+              </select>
+            </label>
+            {usb === 'only' && <label className="fp-field fp-bool"><span>Панель из файла (не хранить на МК)</span><input type="checkbox" checked={usbManualPanel} onChange={e => setUsbManualPanel(e.target.checked)} /></label>}
+            <small>115200 бод, Windows-клиент. USB занимает последовательный порт; не открывайте одновременно монитор порта.</small>
+          </details>
+          <details>
             <summary>MQTT (удалённый доступ)</summary>
             <label className="fp-field fp-bool">Включить MQTT
-              <input type="checkbox" checked={mqtt.enabled} onChange={e => setMqtt({ ...mqtt, enabled: e.target.checked })} />
+              <input type="checkbox" checked={mqtt.enabled && usb !== 'only'} disabled={usb === 'only'} onChange={e => setMqtt({ ...mqtt, enabled: e.target.checked })} />
             </label>
-            {mqtt.enabled && <>
+            {mqtt.enabled && usb !== 'only' && <>
               {([
                 { key: 'host', label: 'Брокер', type: 'text', placeholder: 'Адрес или IP' },
                 { key: 'port', label: 'Порт', type: 'number', min: 1, max: 65535, step: 1, default: 1883 },

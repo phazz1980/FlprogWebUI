@@ -1,10 +1,12 @@
-export type ConnectionMode = 'auto' | 'http' | 'mqtt';
+export type ConnectionMode = 'auto' | 'http' | 'mqtt' | 'usb';
 
 export interface DeviceProfile {
   id: string;
   name: string;
   mode: ConnectionMode;
   httpUrl: string;
+  usbPort?: string;
+  usbPanel?: string;
   mqttHost: string;
   mqttPort: number;
   mqttPrefix: string;
@@ -74,6 +76,7 @@ export function createEmptyDevice(): DeviceProfile {
     name: '',
     mode: 'auto',
     httpUrl: '',
+    usbPort: '',
     mqttHost: '',
     mqttPort: 1883,
     mqttPrefix: 'flprog/webui',

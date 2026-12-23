@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
+mod usb;
 
 #[derive(Serialize, Clone)]
 struct DiscoveredDevice {
@@ -510,12 +511,17 @@ fn mqtt_disconnect(state: tauri::State<'_, MqttState>) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .manage(MqttState::default())
+        .manage(usb::UsbState::default())
         .invoke_handler(tauri::generate_handler![
             http_get,
             scan_lan,
             mqtt_connect,
             mqtt_publish,
-            mqtt_disconnect
+            mqtt_disconnect,
+            usb::usb_ports,
+            usb::usb_open,
+            usb::usb_request,
+            usb::usb_close
         ])
         .run(tauri::generate_context!())
         .expect("error while running FlprogWebUI Client");

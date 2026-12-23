@@ -12,12 +12,14 @@ import {
   saveDevices,
 } from './storage';
 import { ActiveConnection, connectDevice, DiscoveredDevice, scanLanDevices } from './transport';
+import { listUsbPorts } from './usb';
 
 declare const CL: {
   migrate: (json: any) => any;
   Panel: new (el: HTMLElement, model: any, opts?: Record<string, unknown>) => {
     update: (values: Record<string, unknown>) => void;
     onWrite: (fn: (d: { tag: string; value: string | number | boolean }) => void) => void;
+    setDisconnected?: () => void;
   };
 };
 
@@ -105,6 +107,7 @@ function showToast(txt: string): void {
 }
 
 function modeLabel(mode: ConnectionMode): string {
+  if (mode === 'usb') return 'USB (COM)';
   if (mode === 'http') return 'Локально (HTTP)';
   if (mode === 'mqtt') return 'Удалённо (MQTT)';
   return 'Авто (HTTP → MQTT)';
@@ -130,7 +133,8 @@ function renderDeviceList(): void {
   const cards = devices
     .map((d) => {
       const parts: string[] = [];
-      if (d.httpUrl) parts.push(`HTTP: ${escapeHtml(d.httpUrl)}`);
+      if (d.mode === 'usb') parts.push(escapeHtml(d.usbPort || 'COM не выбран'));
+  if (d.httpUrl) parts.push(`HTTP: ${escapeHtml(d.httpUrl)}`);
       if (d.mqttHost) {
         parts.push(
           `MQTT: ${escapeHtml(d.mqttHost)}:${d.mqttPort || 1883} (${escapeHtml(d.mqttPrefix || 'flprog/webui')}/${escapeHtml(d.mqttDeviceId || 'esp_webui_1')})`,
@@ -319,9 +323,19 @@ function renderFormModal(d: DeviceProfile): string {
           <select name="mode">
             <option value="auto" ${d.mode === 'auto' ? 'selected' : ''}>Авто (HTTP → MQTT)</option>
             <option value="http" ${d.mode === 'http' ? 'selected' : ''}>Только локально (HTTP)</option>
+            <option value="usb" ${d.mode === 'usb' ? 'selected' : ''}>USB (COM-порт)</option>
             <option value="mqtt" ${d.mode === 'mqtt' ? 'selected' : ''}>Только удалённо (MQTT)</option>
           </select>
         </label>
+        <label class="field" id="usbPortField">
+          <span>USB COM-порт (Windows)</span>
+          <select name="usbPort" id="usbPort"><option value="">Выберите порт</option>${d.usbPort ? `<option value="${escapeHtml(d.usbPort)}" selected>${escapeHtml(d.usbPort)}</option>` : ''}</select>
+          <span>Источник панели</span>
+          <select name="usbPanelSource" id="usbPanelSource"><option value="board">Из памяти МК</option><option value="file" ${d.usbPanel ? 'selected' : ''}>Из JSON-файла</option></select>
+          <input type="file" name="usbPanelFile" id="usbPanelFile" accept=".json,application/json" />
+          <small>${d.usbPanel ? 'Локальная панель сохранена в профиле' : 'Выберите JSON, экспортированный из генератора'}</small>
+        </label>
+        <div id="networkFields">
         <label class="field">
           <span>Локальный IP или URL</span>
           <input name="httpUrl" type="text" placeholder="192.168.1.50" value="${escapeHtml(d.httpUrl)}" />
@@ -356,6 +370,7 @@ function renderFormModal(d: DeviceProfile): string {
             <input name="mqttPass" type="password" placeholder="необязательно" value="${escapeHtml(d.mqttPass)}" />
           </label>
         </div>
+        </div>
         <div class="modal-actions">
           <button type="button" class="btn" id="btnCancelForm">Отмена</button>
           <button type="submit" class="btn btn-primary">Сохранить</button>
@@ -371,15 +386,60 @@ function bindFormModal(): void {
     editingDevice = null;
     render();
   });
-  form?.addEventListener('submit', (e) => {
+  const usbSelect = form?.querySelector<HTMLSelectElement>('#usbPort');
+  const modeSelect = form?.querySelector<HTMLSelectElement>('select[name="mode"]');
+  const usbField = document.getElementById('usbPortField');
+  const refreshUsb = async () => {
+    if (!usbSelect || !usbField || !modeSelect) return;
+    usbField.hidden = modeSelect.value !== 'usb';
+    const networkFields = document.getElementById('networkFields');
+    if (networkFields) networkFields.hidden = !usbField.hidden;
+    if (usbField.hidden) return;
+    const selected = usbSelect.value;
+    try {
+      const ports = await listUsbPorts();
+      if (!usbSelect.isConnected) return;
+      usbSelect.replaceChildren(new Option('Выберите порт', ''));
+      for (const port of ports) usbSelect.add(new Option(port, port));
+      if (selected && !ports.includes(selected)) usbSelect.add(new Option(selected + ' (не подключён)', selected));
+      if (selected) usbSelect.value = selected;
+    } catch (err) {
+      if (usbSelect.isConnected) usbSelect.replaceChildren(new Option(String(err), ''));
+    }
+  };
+  const panelSource = form?.querySelector<HTMLSelectElement>('#usbPanelSource');
+  const panelFile = form?.querySelector<HTMLInputElement>('#usbPanelFile');
+  const refreshPanelFile = () => { if (panelFile) panelFile.hidden = panelSource?.value !== 'file'; };
+  panelSource?.addEventListener('change', refreshPanelFile); refreshPanelFile();
+  modeSelect?.addEventListener('change', () => void refreshUsb());
+  void refreshUsb();
+  form?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!editingDevice) return;
     const fd = new FormData(form);
+    let usbPanel = editingDevice.usbPanel;
+    if (fd.get('mode') === 'usb') {
+      if (fd.get('usbPanelSource') === 'file') {
+        const file = fd.get('usbPanelFile');
+        if (file instanceof File && file.size) {
+          try {
+            if (file.size > 1024 * 1024) throw new Error('Размер панели больше 1 МБ');
+            const data = await file.text(); const panel = JSON.parse(data);
+            if (!Array.isArray(panel.widgets) || !Array.isArray(panel.tags) || !/^[0-9a-f]{8}$/.test(panel.__usbSignature) || !panel.__tagMap) throw new Error('Нужен JSON для клиента из генератора');
+            usbPanel = data;
+          } catch (err) { showToast(String(err)); return; }
+        }
+        if (!usbPanel) { showToast('Выберите JSON панели'); return; }
+      } else { usbPanel = undefined; }
+    }
+    if (!editingDevice || !form.isConnected) return;
     const updated: DeviceProfile = {
       ...editingDevice,
       name: String(fd.get('name') || '').trim(),
       mode: (String(fd.get('mode') || 'auto') as ConnectionMode),
       httpUrl: String(fd.get('httpUrl') || '').trim(),
+      usbPort: String(fd.get('usbPort') || '').trim(),
+      usbPanel,
       mqttHost: String(fd.get('mqttHost') || '').trim(),
       mqttPort: Number(fd.get('mqttPort')) || 1883,
       mqttPrefix: String(fd.get('mqttPrefix') || 'flprog/webui').trim(),
@@ -388,9 +448,11 @@ function bindFormModal(): void {
       mqttPass: String(fd.get('mqttPass') || ''),
     };
     const idx = devices.findIndex((x) => x.id === updated.id);
-    if (idx >= 0) devices[idx] = updated;
-    else devices.push(updated);
-    saveDevices(devices);
+    const next = devices.slice();
+    if (idx >= 0) next[idx] = updated;
+    else next.push(updated);
+    try { saveDevices(next); } catch { showToast('Не удалось сохранить профиль: хранилище заполнено или недоступно'); return; }
+    devices = next;
     editingDevice = null;
     render();
   });
@@ -581,6 +643,10 @@ function renderPanelView(dev: DeviceProfile): void {
       if (!panelInstance) {
         panelHost.innerHTML = `<div class="panel-placeholder">${escapeHtml(text)}</div>`;
       }
+      if (dev.mode === 'usb') {
+        panelHost.inert = state !== 'connected';
+        if (state === 'error' || state === 'disconnected') panelInstance?.setDisconnected?.();
+      }
       if (state === 'error' || state === 'disconnected') stopBeepLoop();
     },
     onConfig: (json) => {
@@ -593,6 +659,7 @@ function renderPanelView(dev: DeviceProfile): void {
       notifyKey = model.notifyTag || 'ui_message';
       panelHost.innerHTML = '';
       panelInstance = new CL.Panel(panelHost, model, { showHeader: true, writeHoldMs: 200 });
+      if (dev.mode === 'usb') panelHost.inert = true;
       panelInstance.onWrite((d) => {
         const ident = revMap[d.tag] || d.tag;
         if (activeConn) {

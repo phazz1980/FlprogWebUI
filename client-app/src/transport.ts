@@ -1,4 +1,5 @@
 import { DeviceProfile, normalizeHttpUrl } from './storage';
+import { connectUsb } from './usb';
 
 export interface TransportCallbacks {
   onStatus: (state: 'connecting' | 'connected' | 'error' | 'disconnected', text: string) => void;
@@ -68,6 +69,7 @@ export async function connectDevice(
   device: DeviceProfile,
   cb: TransportCallbacks,
 ): Promise<ActiveConnection> {
+  if (device.mode === 'usb') return connectUsb(device.usbPort || '', cb, device.usbPanel);
   const httpBase = normalizeHttpUrl(device.httpUrl);
   const hasHttp = Boolean(httpBase);
   const hasMqtt = Boolean(device.mqttHost.trim());

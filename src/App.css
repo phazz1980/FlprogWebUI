@@ -395,6 +395,13 @@
 .code-btn-ubi:hover {
   background: #b45309;
 }
+.code-btn-json {
+  background: #475569;
+  color: #ffffff;
+}
+.code-btn-json:hover {
+  background: #334155;
+}
 .code-btn-copy {
   background: #059669;
 }
