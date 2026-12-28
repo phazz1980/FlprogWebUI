@@ -1,5 +1,6 @@
 [package]
 name = "flprog-webui"
+license = "MIT"
 version = "0.2.0"
 description = "FlprogWebUI — генератор веб-интерфейса для ESP8266/ESP32 (FLProg)"
 edition = "2021"

@@ -47,5 +47,8 @@ if (!existsSync(targetExe)) {
 console.log(`[build:portable] 3/3 Writing versioned release binary ${outExe} ...`);
 mkdirSync(distDir, { recursive: true });
 copyFileSync(targetExe, outExe);
+for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
+  copyFileSync(resolve(rootDir, file), resolve(distDir, file));
+}
 
 console.log(`[build:portable] Done! Release executable: ${outExe}`);
